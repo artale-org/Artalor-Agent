@@ -13,7 +13,13 @@ from modules.nodes.base_node import BaseNode, ToolNode, GenModelNode
 
 # Add tools path for audio utilities
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../../modules'))
-from modules.tools.audio_gen import replicate_tts, replicate_bgm, mux_video_with_audio_segments
+from modules.tools.audio_gen import (
+    replicate_tts,
+    replicate_bgm,
+    mux_video_with_audio_segments,
+    ken_burns_clip,
+    map_transition_style,
+)
 
 
 class VoiceoverNode(GenModelNode):
@@ -236,6 +242,13 @@ class VideoEditNode(ToolNode):
         self.subtitle_enable = False    # burn narration text as bottom captions
         self.subtitle_font = None       # optional explicit TrueType font path
         self.subtitle_font_size = None  # None -> auto-derive from video height
+        # E1 editor enhancements (professional-ad features)
+        self.transition_style = None    # global override style (dissolve/slide/zoom/fadeblack/cut); None -> per-frame from storyboard
+        self.ken_burns_enable = True    # synthesize pan/zoom clips for missing/failed segment videos
+        self.ken_burns_zoom = 0.12      # fractional zoom for Ken Burns fallback clips
+        self.intro_card_enable = False  # prepend an intro title/hook card
+        self.outro_card_enable = True   # append an outro brand + CTA card
+        self.card_duration = 2.2        # intro/outro card length (seconds)
         
     def configure(self, output_dir=None):
         if output_dir:
@@ -288,6 +301,25 @@ class VideoEditNode(ToolNode):
             n_caps = len([t for t in (subtitle_texts or []) if t and str(t).strip()])
             print(f"📝 [VideoEditNode] Subtitles enabled: {n_caps} caption(s) collected")
         
+        # Ken Burns fallback: for any segment whose rendered video is missing/failed
+        # but whose first/last frame image exists, synthesize a slow pan/zoom clip so
+        # the timeline keeps motion instead of a frozen/absent frame. Fail-safe: any
+        # issue leaves the original path untouched.
+        temp_kb_paths = []  # throwaway synthesized clips to clean up after mux
+        if self.ken_burns_enable:
+            try:
+                videos = self._apply_ken_burns_fallback(videos, inputs, temp_kb_paths)
+            except Exception as e:
+                print(f"⚠️ [VideoEditNode] Ken Burns fallback failed (continuing): {e}")
+
+        # Build per-segment transition styles from storyboard frames (+ optional
+        # global override) and intro/outro card specs from product + CTA.
+        transition_styles = self._build_transition_styles(inputs, len(videos))
+        intro_card = self._build_intro_card(inputs) if self.intro_card_enable else None
+        outro_card = self._build_outro_card(inputs) if self.outro_card_enable else None
+        if transition_styles:
+            print(f"🎞️ [VideoEditNode] Transition styles: {transition_styles}")
+
         # Generate output path for the final concatenated video
         intended_path = os.path.join(self.output_dir, "final_complete_video.mp4")
         output_path = self.prepare_output_path(intended_path)
@@ -328,6 +360,10 @@ class VideoEditNode(ToolNode):
                 subtitle_texts=subtitle_texts,
                 subtitle_font=self.subtitle_font,
                 subtitle_font_size=self.subtitle_font_size,
+                transition_styles=transition_styles,
+                intro_card=intro_card,
+                outro_card=outro_card,
+                card_duration=self.card_duration,
             )
             
             # Save metadata
@@ -343,6 +379,13 @@ class VideoEditNode(ToolNode):
                 'subtitle_font': self.subtitle_font,
                 'subtitle_font_size': self.subtitle_font_size,
                 'subtitle_texts': subtitle_texts,
+                'transition_style': self.transition_style,
+                'transition_styles': transition_styles,
+                'ken_burns_enable': self.ken_burns_enable,
+                'ken_burns_fallback_count': len(temp_kb_paths),
+                'intro_card_enable': self.intro_card_enable,
+                'outro_card_enable': self.outro_card_enable,
+                'card_duration': self.card_duration,
                 'bgm_path': bgm_path,
                 'voiceover_path': voiceover_path,
                 'segments_count': len(segmented_voiceover_paths),
@@ -359,6 +402,14 @@ class VideoEditNode(ToolNode):
         except Exception as e:
             print(f"❌ [VideoEditNode] Failed to create complete video: {str(e)}")
             raise Exception(f"Video editing failed: {str(e)}")
+        finally:
+            # Clean up any throwaway Ken Burns clips synthesized for this render.
+            for _p in temp_kb_paths:
+                try:
+                    if _p and os.path.exists(_p):
+                        os.remove(_p)
+                except Exception:
+                    pass
     
     def get_output_fields(self) -> list:
         """Declare node output fields (field names in state)"""
@@ -399,6 +450,306 @@ class VideoEditNode(ToolNode):
             print(f"⚠️ [VideoEditNode] Failed to collect subtitle texts: {e}")
         return texts
 
+    # ---- E1 editor helpers (Ken Burns fallback, transitions, CTA cards) ----
+    def _get_storyboard_frames(self, inputs: dict) -> list:
+        """Return the storyboard frame dicts from state, or ``[]`` if absent.
+
+        Reads ``storyboard_design.storyboard_frames`` (or a top-level
+        ``storyboard_frames``). Never raises — a missing storyboard just yields
+        no per-frame metadata and callers fall back to sensible defaults.
+        """
+        try:
+            sb = inputs.get('storyboard_design')
+            frames = None
+            if isinstance(sb, dict):
+                frames = sb.get('storyboard_frames')
+            if not frames:
+                frames = inputs.get('storyboard_frames')
+            if isinstance(frames, list):
+                return frames
+        except Exception as e:
+            print(f"⚠️ [VideoEditNode] Could not read storyboard frames: {e}")
+        return []
+
+    def _build_transition_styles(self, inputs: dict, num_videos: int) -> list:
+        """Build a per-segment transition-style list aligned with the videos.
+
+        A global ``self.transition_style`` override wins for every boundary.
+        Otherwise each frame's free-text ``transition`` is mapped to a style via
+        :func:`map_transition_style` (default ``dissolve``). Index 0 is ignored by
+        the mux (nothing precedes the first clip) but kept for alignment.
+
+        Returns a list of length ``num_videos`` (or ``None`` when there is nothing
+        useful to say, so the mux keeps the exact V3 crossfade behaviour).
+        """
+        if num_videos <= 0:
+            return None
+        override = None
+        if self.transition_style:
+            override = map_transition_style(str(self.transition_style), default="dissolve")
+        frames = self._get_storyboard_frames(inputs)
+        styles = []
+        for i in range(num_videos):
+            if override:
+                styles.append(override)
+                continue
+            ttext = None
+            if i < len(frames) and isinstance(frames[i], dict):
+                ttext = frames[i].get('transition')
+            styles.append(map_transition_style(ttext, default="dissolve"))
+        # If nothing differs from the default crossfade, return None so the mux
+        # takes the proven V3 path (backward compatible).
+        if not override and all(s == "dissolve" for s in styles):
+            return None
+        return styles
+
+    def _apply_ken_burns_fallback(self, videos: list, inputs: dict, temp_paths: list) -> list:
+        """Replace missing/failed segment videos with synthesized Ken Burns clips.
+
+        For each entry in ``videos`` that is falsy or points to a nonexistent file,
+        look for that segment's first/last-frame image under the sibling
+        ``sub_video_<i>`` directory (or storyboard image descriptions are ignored —
+        only real image files are used). When found, synthesize a slow pan/zoom
+        clip (:func:`ken_burns_clip`), write it to a temp mp4, and substitute the
+        path so the timeline keeps motion instead of an absent frame.
+
+        Fail-safe: any error leaves the original entry untouched; synthesized temp
+        files are tracked in ``temp_paths`` for the caller to clean up.
+        """
+        if not videos:
+            return videos
+        # Determine a target size from the first valid rendered video (keeps KB
+        # clips dimensionally consistent with real footage).
+        target_size = self._probe_video_size(videos)
+        frames = self._get_storyboard_frames(inputs)
+        out = list(videos)
+        for i, vp in enumerate(out):
+            if vp and isinstance(vp, str) and os.path.exists(vp):
+                continue  # rendered clip present -> nothing to do
+            img = self._find_segment_image(videos, i)
+            if not img:
+                print(f"🎥 [VideoEditNode] Segment {i}: no image for Ken Burns fallback, leaving as-is")
+                continue
+            dur = self._frame_duration(frames, i, default=3.0)
+            try:
+                import tempfile
+
+                clip = ken_burns_clip(
+                    img, dur, target_size=target_size,
+                    zoom=self.ken_burns_zoom, direction="auto", seed=i, fps=24,
+                )
+                if clip is None:
+                    continue
+                fd, tmp = tempfile.mkstemp(prefix=f"kb_seg{i}_", suffix=".mp4", dir=self.output_dir)
+                os.close(fd)
+                clip.write_videofile(tmp, fps=24, codec="libx264", audio=False, logger=None)
+                try:
+                    clip.close()
+                except Exception:
+                    pass
+                out[i] = tmp
+                temp_paths.append(tmp)
+                print(f"🎥 [VideoEditNode] Segment {i}: synthesized Ken Burns clip from {os.path.basename(img)}")
+            except Exception as e:
+                print(f"⚠️ [VideoEditNode] Ken Burns synth failed for segment {i} (leaving as-is): {e}")
+        return out
+
+    def _probe_video_size(self, videos: list) -> tuple:
+        """Return ``(w, h)`` of the first openable rendered video, else a 16:9 default."""
+        for vp in videos:
+            if vp and isinstance(vp, str) and os.path.exists(vp):
+                try:
+                    from moviepy import VideoFileClip
+
+                    vc = VideoFileClip(vp)
+                    size = (int(vc.size[0]), int(vc.size[1]))
+                    vc.close()
+                    return size
+                except Exception:
+                    continue
+        return (1280, 720)
+
+    def _find_segment_image(self, videos: list, index: int):
+        """Locate a still image for segment ``index`` (first frame preferred).
+
+        Looks in the ``sub_video_<index>`` directory that sits alongside the
+        rendered clips (the pipeline writes ``image_first_v1.png`` /
+        ``image_last_v1.png`` there). Returns an absolute path or ``None``.
+        """
+        # Try to anchor on a sibling sub_video_<index> directory under the task.
+        candidates = []
+        try:
+            base = None
+            for vp in videos:
+                if vp and isinstance(vp, str):
+                    # .../sub_video_k/video_v1.mp4 -> task root
+                    parent = os.path.dirname(os.path.dirname(os.path.abspath(vp)))
+                    if os.path.isdir(parent):
+                        base = parent
+                        break
+            if base:
+                subdir = os.path.join(base, f"sub_video_{index}")
+                for name in ("image_first_v1.png", "image_last_v1.png",
+                             "image_first.png", "image_last.png"):
+                    candidates.append(os.path.join(subdir, name))
+        except Exception:
+            pass
+        for c in candidates:
+            try:
+                if c and os.path.exists(c):
+                    return c
+            except Exception:
+                continue
+        return None
+
+    def _frame_duration(self, frames: list, index: int, default: float = 3.0) -> float:
+        """Parse a segment duration (seconds) from storyboard frame metadata.
+
+        Frames carry ``duration`` like ``"3.0s"``; timing notes elsewhere use
+        ranges. This extracts the leading float, falling back to ``default``.
+        """
+        try:
+            if index < len(frames) and isinstance(frames[index], dict):
+                raw = frames[index].get('duration')
+                if raw is not None:
+                    import re
+
+                    m = re.search(r"(\d+(?:\.\d+)?)", str(raw))
+                    if m:
+                        val = float(m.group(1))
+                        if 0.3 <= val <= 30.0:
+                            return val
+        except Exception:
+            pass
+        return default
+
+    def _clean_card_text(self, text: str) -> str:
+        """Tidy free-text for on-card display.
+
+        Strips surrounding straight/smart quotes, collapses whitespace, and drops
+        bracketed placeholders like ``[Brand Website]`` that planners sometimes
+        leave in the CTA. Never raises; returns a display-ready string.
+        """
+        try:
+            import re
+
+            s = str(text or "").strip()
+            # Remove matched wrapping quotes.
+            if len(s) >= 2 and s[0] in "\"'“”‘’" and s[-1] in "\"'“”‘’":
+                s = s[1:-1].strip()
+            # Drop bracketed placeholders and tidy leftover punctuation/space.
+            s = re.sub(r"\[[^\]]*\]", "", s)
+            s = re.sub(r"\s{2,}", " ", s).strip(" .,-")
+            return s
+        except Exception:
+            return str(text or "").strip()
+
+    def _extract_cta(self, inputs: dict) -> str:
+        """Extract the ad call-to-action string from state (various key names)."""
+        for key in ('ad_cta', 'call_to_action', 'cta'):
+            v = inputs.get(key)
+            if v and str(v).strip():
+                return str(v).strip()
+        # Nested under a script/monologue dict.
+        for parent in ('script_writing', 'ad_monologue', 'segmented_monologue_design'):
+            p = inputs.get(parent)
+            if isinstance(p, dict):
+                for key in ('ad_cta', 'call_to_action', 'cta'):
+                    v = p.get(key)
+                    if v and str(v).strip():
+                        return str(v).strip()
+        return ""
+
+    def _product_name(self, inputs: dict) -> str:
+        """Best-effort product/brand display name for card headings."""
+        pa = inputs.get('product_analysis')
+        if isinstance(pa, dict):
+            for key in ('product_name', 'brand_name', 'brand', 'product_category', 'analyzed_category'):
+                v = pa.get(key)
+                if v and str(v).strip():
+                    return str(v).strip()
+        for key in ('product_name', 'brand', 'ad_hook', 'hook'):
+            v = inputs.get(key)
+            if v and str(v).strip():
+                return str(v).strip()
+        return "Discover More"
+
+    def _brand_bg_color(self, inputs: dict) -> tuple:
+        """Pick a dark, on-brand background color from the product color palette."""
+        default = (12, 18, 28)
+        try:
+            pa = inputs.get('product_analysis')
+            palette = None
+            if isinstance(pa, dict):
+                palette = pa.get('color_palette') or pa.get('colors')
+            if isinstance(palette, list) and palette:
+                named = {
+                    'blue': (10, 26, 48), 'black': (10, 10, 12), 'white': (24, 28, 34),
+                    'green': (10, 34, 24), 'red': (40, 12, 16), 'purple': (26, 14, 40),
+                    'pink': (44, 18, 34), 'orange': (40, 22, 10), 'gold': (36, 28, 10),
+                    'yellow': (38, 32, 10), 'gray': (22, 24, 28), 'grey': (22, 24, 28),
+                    'brown': (30, 20, 12), 'teal': (8, 32, 34),
+                }
+                for c in palette:
+                    key = str(c).strip().lower()
+                    if key in named:
+                        return named[key]
+        except Exception:
+            pass
+        return default
+
+    def _build_intro_card(self, inputs: dict) -> dict:
+        """Build an intro card spec (product name / hook) or ``None`` if empty."""
+        try:
+            title = self._product_name(inputs)
+            hook = ""
+            for key in ('ad_hook', 'hook'):
+                v = inputs.get(key)
+                if v and str(v).strip():
+                    hook = self._clean_card_text(v)
+                    break
+            if not title and not hook:
+                return None
+            return {
+                'title': self._clean_card_text(title),
+                'subtitle': hook,
+                'bg_color': self._brand_bg_color(inputs),
+                'accent_color': (200, 220, 255),
+            }
+        except Exception as e:
+            print(f"⚠️ [VideoEditNode] Failed to build intro card (skipping): {e}")
+            return None
+
+    def _build_outro_card(self, inputs: dict) -> dict:
+        """Build an outro card spec (brand + CTA + hero logo) or ``None`` if empty.
+
+        Sources the brand/product name and the call-to-action from state; uses the
+        first-frame product image of the last segment as an optional hero/logo.
+        """
+        try:
+            title = self._product_name(inputs)
+            cta = self._extract_cta(inputs)
+            if not title and not cta:
+                return None
+            # Hero/logo: first available first-frame product image.
+            videos = inputs.get('generated_videos', []) or []
+            logo = None
+            for i in range(len(videos)):
+                img = self._find_segment_image(videos, i)
+                if img:
+                    logo = img
+                    break
+            return {
+                'title': self._clean_card_text(title),
+                'subtitle': self._clean_card_text(cta),
+                'logo_path': logo,
+                'bg_color': self._brand_bg_color(inputs),
+                'accent_color': (200, 220, 255),
+            }
+        except Exception as e:
+            print(f"⚠️ [VideoEditNode] Failed to build outro card (skipping): {e}")
+            return None
+
     # ---- ToolNode interface ----
     def get_input_schema(self) -> dict:
         return {
@@ -409,7 +760,10 @@ class VideoEditNode(ToolNode):
             'bgm_path': {'type': 'string', 'required': False, 'description': 'Background music file path'},
             'bgm_generation': {'type': 'dict', 'required': False, 'description': 'BGM generation result (alternative to bgm_path)'},
             'segments': {'type': 'list[dict]', 'required': False, 'description': 'Segmented monologue segments (each with segment_text); source for burned-in subtitles'},
-            'segmented_monologue_design': {'type': 'dict', 'required': False, 'description': 'Segmented monologue design (alternative subtitle text source)'}
+            'segmented_monologue_design': {'type': 'dict', 'required': False, 'description': 'Segmented monologue design (alternative subtitle text source)'},
+            'storyboard_design': {'type': 'dict', 'required': False, 'description': 'Storyboard design (frames carry per-frame transition + camera_movement + duration; source for transition styles and Ken Burns durations)'},
+            'product_analysis': {'type': 'dict', 'required': False, 'description': 'Product/brand analysis (product_category, color_palette, etc.); source for intro/outro card content'},
+            'ad_cta': {'type': 'string', 'required': False, 'description': 'Ad call-to-action text for the outro card (also read from call_to_action/cta)'}
         }
 
     def get_parameter_schema(self) -> dict:
@@ -423,7 +777,13 @@ class VideoEditNode(ToolNode):
             'transition_duration': {'type': 'float', 'default': 0.4, 'range': [0.0, 2.0], 'description': 'Crossfade duration between clips (seconds); 0 disables transitions'},
             'subtitle_enable': {'type': 'boolean', 'default': False, 'description': 'Burn narration text as bottom captions'},
             'subtitle_font': {'type': 'string', 'default': None, 'description': 'Optional explicit TrueType font path for captions'},
-            'subtitle_font_size': {'type': 'integer', 'default': None, 'description': 'Caption font size (auto-derived from video height if unset)'}
+            'subtitle_font_size': {'type': 'integer', 'default': None, 'description': 'Caption font size (auto-derived from video height if unset)'},
+            'transition_style': {'type': 'string', 'default': None, 'description': 'Global transition-style override (dissolve/slide/zoom/fadeblack/cut); None -> map per-frame storyboard transition'},
+            'ken_burns_enable': {'type': 'boolean', 'default': True, 'description': 'Synthesize a pan/zoom clip from a segment first/last frame image when its rendered video is missing/failed'},
+            'ken_burns_zoom': {'type': 'float', 'default': 0.12, 'range': [0.02, 0.4], 'description': 'Fractional zoom for Ken Burns fallback clips'},
+            'intro_card_enable': {'type': 'boolean', 'default': False, 'description': 'Prepend an intro title/hook card (product name + hook)'},
+            'outro_card_enable': {'type': 'boolean', 'default': True, 'description': 'Append an outro brand + CTA card (with product hero image)'},
+            'card_duration': {'type': 'float', 'default': 2.2, 'range': [0.6, 6.0], 'description': 'Intro/outro card length (seconds)'}
         }
 
     def apply_parameters(self, params: dict):
@@ -465,6 +825,24 @@ class VideoEditNode(ToolNode):
                     self.subtitle_font_size = int(sfs)
                 except (TypeError, ValueError):
                     print(f"⚠️ [VideoEditNode] Invalid subtitle_font_size: {sfs}, ignoring")
+
+        # E1 editor enhancements
+        if 'transition_style' in params:
+            ts = params['transition_style']
+            self.transition_style = str(ts).strip() if ts else None
+        self.ken_burns_enable = bool(params.get('ken_burns_enable', self.ken_burns_enable))
+        if 'ken_burns_zoom' in params and params['ken_burns_zoom'] is not None:
+            try:
+                self.ken_burns_zoom = float(params['ken_burns_zoom'])
+            except (TypeError, ValueError):
+                print(f"⚠️ [VideoEditNode] Invalid ken_burns_zoom: {params['ken_burns_zoom']}, ignoring")
+        self.intro_card_enable = bool(params.get('intro_card_enable', self.intro_card_enable))
+        self.outro_card_enable = bool(params.get('outro_card_enable', self.outro_card_enable))
+        if 'card_duration' in params and params['card_duration'] is not None:
+            try:
+                self.card_duration = float(params['card_duration'])
+            except (TypeError, ValueError):
+                print(f"⚠️ [VideoEditNode] Invalid card_duration: {params['card_duration']}, ignoring")
 
 
 class SegmentedVoiceoverNode(GenModelNode):
