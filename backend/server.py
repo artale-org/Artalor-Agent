@@ -7,6 +7,7 @@
 # -----------------------------------------------------------------------------
 
 import os
+import sys
 import subprocess
 import uuid
 import json
@@ -628,7 +629,7 @@ def generate_ad():
 
             # Build command with config if provided
             cmd = [
-                'python', workflow_script_path,
+                sys.executable, workflow_script_path,
                 '--requirement', requirement,
                 '--image', image_path,
                 '--task-path', task_path,
@@ -831,7 +832,7 @@ def generate_story():
         log_file_path = os.path.join(log_path, 'output.log')
 
         cmd = [
-            'python', workflow_script_path,
+            sys.executable, workflow_script_path,
             '--story-file', story_file_path,
             '--task-path', task_path,
             '--config', config_path,

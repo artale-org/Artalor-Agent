@@ -33,3 +33,5 @@ Thumbs.db
 .DS_Store
 .token
 
+.test_server_port
+.test_server.pid
