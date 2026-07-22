@@ -1,0 +1,11 @@
+{
+  "description": "Optional runtime overrides for config/constants.py. Any key present here overrides the Python default; missing keys fall back to code. Values below intentionally MATCH the code defaults (behaviour unchanged) and are listed for documentation/discoverability. Edit to re-tune.",
+  "SUB_VIDEO_SCAN_LIMIT": 100,
+  "MAX_SCRIPT_REGENS": 3,
+  "GRAPH_RECURSION_LIMIT": 50,
+  "AD_SEGMENT_DURATION_RATIO": [0.6, 0.8],
+  "STORY_SEGMENT_DURATION_RATIO": [0.72, 0.95],
+  "AD_WORDS_PER_SECOND_RATIO": [1.5, 2.0],
+  "STORY_WORDS_PER_SECOND_RATIO": [1.5, 2.2],
+  "MIN_SEGMENT_WORD_COUNT": 3
+}
