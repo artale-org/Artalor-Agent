@@ -98,6 +98,15 @@ StoryboardDesigner = biz_storyboard.StoryboardDesigner
 StoryMonologueDesigner = biz_story_monologue.StoryMonologueDesigner
 StorySegmentedMonologueDesigner = biz_story_segmented_monologue.StorySegmentedMonologueDesigner
 
+# Quality-feedback critics (W2 — Direction B). Import-safe: no side effects.
+from domain_components.critics import (
+    evaluate_image_asset,
+    evaluate_video_asset,
+    evaluate_final_video,
+    get_regenerate_cap,
+    build_critique_prompt_suffix,
+)
+
 
 # Reducer function: replace old value with new value
 def replace_value(left: Any, right: Any) -> Any:
@@ -283,6 +292,16 @@ class WorkflowState(TypedDict, total=False):
     # Control flow state
     _dirty_flags: Annotated[dict, replace_value]  # Track which fields have been modified
     _use_existing_monologue_text: Annotated[bool, replace_value]  # Force TTS to reuse user-edited narration text
+
+    # Quality-critic control flow state (W2 — Direction B: automatic quality loop)
+    _img_critic_decision: Annotated[str, replace_value]     # 'pass' | 'regen'
+    _video_critic_decision: Annotated[str, replace_value]   # 'pass' | 'regen'
+    _final_critic_decision: Annotated[str, replace_value]   # 'pass' | 'regen'
+    _img_critic_attempt: Annotated[int, replace_value]      # image regenerate counter
+    _video_critic_attempt: Annotated[int, replace_value]    # video regenerate counter
+    _final_critic_attempt: Annotated[int, replace_value]    # final-video regenerate counter
+    _critic_max_regenerate: Annotated[int, replace_value]   # per-stage regenerate cap (config-driven)
+    _critic_report: Annotated[dict, replace_value]          # last critic scores/reasons (for UI/debug)
 
 
 # ============================================================================
@@ -1041,6 +1060,176 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
             return result['video_editing']
         return result
 
+    # ========================================================================
+    # Quality-feedback critic nodes (W2 — Direction B: automatic quality loop)
+    # Mirror the advertisement graph. Story frames have no structured product
+    # description, so the image critic relies on Layer1 (deterministic) +
+    # Layer2 prompt-alignment against the storyboard scene description; product
+    # consistency scoring degrades to a neutral pass (see vlm_critic).
+    # ========================================================================
+
+    def node_img_critic(state: dict, force_execute=False, create_new_version=False) -> dict:
+        """Critique generated first-frame images; loop back to image_generation
+        with a targeted critique when quality is poor and under the cap."""
+        try:
+            cap = get_regenerate_cap(state, config_manager)
+            attempt = int(state.get('_img_critic_attempt', 0))
+            storyboard = state.get('storyboard') or []
+            dvm = DataVersionManager(task_path)
+
+            any_regen = False
+            critiqued_indices = {}
+            reports = []
+            for i in range(100):
+                sub_dir = os.path.join(task_path, f'sub_video_{i}')
+                if not os.path.exists(sub_dir):
+                    break
+                img = dvm.get_current_version([f'sub_video_{i}', 'image_first'])
+                if not img:
+                    img = dvm.get_current_version([f'sub_video_{i}', 'image'])
+                desc = None
+                if i < len(storyboard) and isinstance(storyboard[i], dict):
+                    desc = storyboard[i].get('first_image_description') or storyboard[i].get('video_description')
+                decision = evaluate_image_asset(
+                    img,
+                    storyboard_description=desc,
+                    product_description=None,  # story frames have no structured product ref
+                    attempt=attempt,
+                    max_regenerate=cap,
+                )
+                reports.append({'segment': i, **decision.to_dict()})
+                if decision.should_regenerate:
+                    any_regen = True
+                    critiqued_indices[i] = decision.critique
+
+            updates = {'_critic_report': {'stage': 'image', 'attempt': attempt, 'cap': cap, 'segments': reports}}
+            if any_regen and attempt < cap:
+                new_storyboard = [dict(it) if isinstance(it, dict) else it for it in storyboard]
+                for idx, critique in critiqued_indices.items():
+                    if idx < len(new_storyboard) and isinstance(new_storyboard[idx], dict):
+                        suffix = build_critique_prompt_suffix(critique)
+                        if suffix:
+                            for fld in ('first_image_description', 'last_image_description'):
+                                if new_storyboard[idx].get(fld):
+                                    new_storyboard[idx][fld] = f"{new_storyboard[idx][fld]}{suffix}"
+                        new_storyboard[idx]['_dirty'] = True
+                        new_storyboard[idx]['_dirty_fields'] = ['first_image_description', 'last_image_description']
+                if new_storyboard:
+                    updates['storyboard'] = new_storyboard
+                updates['_img_critic_attempt'] = attempt + 1
+                updates['_img_critic_decision'] = 'regen'
+                print(f"🔎 [Image Critic] Regenerating {len(critiqued_indices)} image(s) "
+                      f"(attempt {attempt + 1}/{cap})")
+            else:
+                updates['_img_critic_decision'] = 'pass'
+                print("✅ [Image Critic] Images passed" if not any_regen
+                      else f"🔎 [Image Critic] Cap reached ({attempt}/{cap}); proceeding")
+            return updates
+        except Exception as e:
+            print(f"⚠️ [Image Critic] Error (fail-safe pass): {e}")
+            return {'_img_critic_decision': 'pass'}
+
+    def node_video_critic(state: dict, force_execute=False, create_new_version=False) -> dict:
+        """Critique generated video clips (deterministic); loop back on failure."""
+        try:
+            cap = get_regenerate_cap(state, config_manager)
+            attempt = int(state.get('_video_critic_attempt', 0))
+            per_clip = state.get('video_duration_per_clip')
+            try:
+                per_clip = float(per_clip) if per_clip else None
+            except (TypeError, ValueError):
+                per_clip = None
+
+            dvm = DataVersionManager(task_path)
+            any_regen = False
+            regen_indices = []
+            reports = []
+            for i in range(100):
+                sub_dir = os.path.join(task_path, f'sub_video_{i}')
+                if not os.path.exists(sub_dir):
+                    break
+                vid = dvm.get_current_version([f'sub_video_{i}', 'video'])
+                if not vid:
+                    continue
+                decision = evaluate_video_asset(
+                    vid,
+                    requested_duration=per_clip,
+                    require_audio=False,
+                    attempt=attempt,
+                    max_regenerate=cap,
+                )
+                reports.append({'segment': i, **decision.to_dict()})
+                if decision.should_regenerate:
+                    any_regen = True
+                    regen_indices.append(i)
+
+            updates = {'_critic_report': {'stage': 'video', 'attempt': attempt, 'cap': cap, 'segments': reports}}
+            if any_regen and attempt < cap:
+                storyboard = state.get('storyboard') or []
+                new_storyboard = [dict(it) if isinstance(it, dict) else it for it in storyboard]
+                for idx in regen_indices:
+                    if idx < len(new_storyboard) and isinstance(new_storyboard[idx], dict):
+                        new_storyboard[idx]['_dirty'] = True
+                        new_storyboard[idx]['_dirty_fields'] = ['video_description']
+                if new_storyboard:
+                    updates['storyboard'] = new_storyboard
+                updates['_video_critic_attempt'] = attempt + 1
+                updates['_video_critic_decision'] = 'regen'
+                print(f"🔎 [Video Critic] Regenerating {len(regen_indices)} clip(s) "
+                      f"(attempt {attempt + 1}/{cap})")
+            else:
+                updates['_video_critic_decision'] = 'pass'
+                print("✅ [Video Critic] Clips passed" if not any_regen
+                      else f"🔎 [Video Critic] Cap reached ({attempt}/{cap}); proceeding")
+            return updates
+        except Exception as e:
+            print(f"⚠️ [Video Critic] Error (fail-safe pass): {e}")
+            return {'_video_critic_decision': 'pass'}
+
+    def node_final_critic(state: dict, force_execute=False, create_new_version=False) -> dict:
+        """Whole-video sanity check after edit: duration, has audio, not black."""
+        try:
+            cap = get_regenerate_cap(state, config_manager)
+            attempt = int(state.get('_final_critic_attempt', 0))
+            final_path = state.get('final_video')
+            if not final_path:
+                editing = state.get('video_editing') or {}
+                if isinstance(editing, dict):
+                    final_path = editing.get('final_video') or editing.get('output_path')
+            if not final_path:
+                try:
+                    final_path = DataVersionManager(task_path).get_current_version(['final_video'])
+                except Exception:
+                    final_path = None
+
+            target_total = state.get('target_duration')
+            try:
+                target_total = float(target_total) if target_total else None
+            except (TypeError, ValueError):
+                target_total = None
+
+            decision = evaluate_final_video(
+                final_path,
+                requested_duration=target_total,
+                require_audio=True,
+                attempt=attempt,
+                max_regenerate=cap,
+            )
+            updates = {'_critic_report': {'stage': 'final', 'attempt': attempt, 'cap': cap,
+                                          **decision.to_dict()}}
+            if decision.should_regenerate and attempt < cap:
+                updates['_final_critic_attempt'] = attempt + 1
+                updates['_final_critic_decision'] = 'regen'
+                print(f"🔎 [Final Critic] Re-composing final video (attempt {attempt + 1}/{cap})")
+            else:
+                updates['_final_critic_decision'] = 'pass'
+                print("✅ [Final Critic] Final video passed" if decision.passed and not decision.reasons
+                      else f"🔎 [Final Critic] Accepting final video ({attempt}/{cap})")
+            return updates
+        except Exception as e:
+            print(f"⚠️ [Final Critic] Error (fail-safe pass): {e}")
+            return {'_final_critic_decision': 'pass'}
+
     # Build graph
     graph_builder = StateGraph(WorkflowState)
     
@@ -1058,10 +1247,42 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
     graph_builder.add_edge('story_analysis', 'character_generation')
     graph_builder.add_edge('character_generation', 'storyboard_design')
     graph_builder.add_edge('storyboard_design', 'image_generation')
-    graph_builder.add_edge('image_generation', 'video_generation')
     graph_builder.add_edge('video_generation', 'story_tts')
     graph_builder.add_edge('story_tts', 'video_editing')
-    graph_builder.add_edge('video_editing', END)
+
+    # Quality-feedback critic nodes + conditional edges (W2 — Direction B).
+    # No node_instance: they read assets from the DataVersionManager.
+    graph_builder.add_node('img_critic', wrap_node_with_dirty_check(node_img_critic, 'img_critic', None))
+    graph_builder.add_node('video_critic', wrap_node_with_dirty_check(node_video_critic, 'video_critic', None))
+    graph_builder.add_node('final_critic', wrap_node_with_dirty_check(node_final_critic, 'final_critic', None))
+
+    def _img_critic_route(state: dict) -> str:
+        return state.get('_img_critic_decision', 'pass')
+
+    def _video_critic_route(state: dict) -> str:
+        return state.get('_video_critic_decision', 'pass')
+
+    def _final_critic_route(state: dict) -> str:
+        return state.get('_final_critic_decision', 'pass')
+
+    # img_critic between image_generation and video_generation.
+    graph_builder.add_edge('image_generation', 'img_critic')
+    graph_builder.add_conditional_edges('img_critic', _img_critic_route, {
+        'regen': 'image_generation',
+        'pass': 'video_generation',
+    })
+    # video_critic between video_generation and story_tts.
+    graph_builder.add_edge('video_generation', 'video_critic')
+    graph_builder.add_conditional_edges('video_critic', _video_critic_route, {
+        'regen': 'video_generation',
+        'pass': 'story_tts',
+    })
+    # final_critic between video_editing and END.
+    graph_builder.add_edge('video_editing', 'final_critic')
+    graph_builder.add_conditional_edges('final_critic', _final_critic_route, {
+        'regen': 'video_editing',
+        'pass': END,
+    })
     
     if not compile_graph:
         return graph_builder
