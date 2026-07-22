@@ -2777,5 +2777,328 @@ def get_models_config():
         traceback.print_exc()
         return jsonify({'error': f'Failed to load models config: {str(e)}'}), 500
 
+# =============================================================================
+# W5 REGION: Server-Sent Events (SSE) progress push
+# -----------------------------------------------------------------------------
+# New, self-contained endpoint + helpers that stream workflow progress to the
+# frontend so it can drop its always-on polling loops.  Progress is DERIVED
+# read-only from task files (log tail + produced-asset structure + completion
+# marker) exactly the way /api/status and /api/results already read them, so
+# this code does NOT couple to the orchestration/threading region (W1).
+# Add new functions here only; do not rewrite W1's run_workflow/*.
+# =============================================================================
+
+# Canonical, ordered pipeline stages per workflow type.  The tuples are
+# (node_marker, human_label).  node_marker is matched (case-insensitive,
+# substring) against the tail of the task log so we can tell which stage is
+# currently active.  Order defines the progress bar geometry.
+_AD_STAGES = [
+    ('image_understanding', 'Image Understanding'),
+    ('product_analysis', 'Product Analysis'),
+    ('script_writing', 'Script Writing'),
+    ('storyboard_design', 'Storyboard Design'),
+    ('image_generation', 'Image Generation'),
+    ('video_generation', 'Video Generation'),
+    ('compute_durations', 'Compute Durations'),
+    ('segmented_monologue', 'Monologue Design'),
+    ('segmented_tts', 'Voiceover (TTS)'),
+    ('bgm', 'Background Music'),
+    ('edit', 'Final Edit'),
+]
+
+_STORY_STAGES = [
+    ('story_analysis', 'Story Analysis'),
+    ('character_generation', 'Character Design'),
+    ('storyboard_design', 'Storyboard Design'),
+    ('image_generation', 'Image Generation'),
+    ('video_generation', 'Video Generation'),
+    ('story_tts', 'Voiceover (TTS)'),
+    ('video_editing', 'Final Edit'),
+]
+
+# Aliases: node-class markers that appear in module logs (e.g. "[VoiceoverNode]")
+# mapped onto the canonical stage marker so log-tail detection is robust.
+_STAGE_ALIASES = {
+    'voiceovernode': 'segmented_tts',
+    'bgmnode': 'bgm',
+    'videoeditnode': 'edit',
+    'imagegennode': 'image_generation',
+    'videogennode': 'video_generation',
+}
+
+# Regex to pull the "[Something]" node marker out of a log line.
+_LOG_NODE_RE = re.compile(r'\[([A-Za-z0-9_ ]+)\]')
+
+
+def _resolve_task_path(task_id: str, source: str = ''):
+    """Resolve a task_id to its on-disk directory (task_data or showcase).
+
+    Mirrors the resolution logic used by /api/status and /api/results so the
+    SSE stream reads the same files.  Returns (task_path, is_showcase) or
+    (None, False) if the task does not exist.
+    """
+    showcase_folder = os.path.join(os.path.dirname(app.config['UPLOAD_FOLDER']), 'showcase')
+    if source == 'showcase':
+        showcase_path = os.path.join(showcase_folder, task_id)
+        if os.path.isdir(showcase_path):
+            return showcase_path, True
+        fallback = os.path.join(app.config['UPLOAD_FOLDER'], task_id)
+        return (fallback, False) if os.path.isdir(fallback) else (None, False)
+    task_path = os.path.join(app.config['UPLOAD_FOLDER'], task_id)
+    if os.path.isdir(task_path):
+        return task_path, False
+    showcase_path = os.path.join(showcase_folder, task_id)
+    if os.path.isdir(showcase_path):
+        return showcase_path, True
+    return None, False
+
+
+def _tail_text(path: str, max_bytes: int = 16384) -> str:
+    """Return the last ~max_bytes of a text file, safely. Empty string on error."""
+    try:
+        if not path or not os.path.isfile(path):
+            return ''
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            if size > max_bytes:
+                f.seek(-max_bytes, os.SEEK_END)
+            data = f.read()
+        return data.decode('utf-8', errors='replace')
+    except Exception:
+        return ''
+
+
+def _detect_current_stage(task_path: str, stages) -> tuple:
+    """Detect the furthest-reached stage from the tail of the task log.
+
+    Scans log lines newest-first for a node marker matching a known stage and
+    returns (stage_index, current_node_label). Falls back to (-1, '') when no
+    marker is found (e.g. very early startup).
+    """
+    marker_to_index = {}
+    for idx, (marker, _label) in enumerate(stages):
+        marker_to_index[marker] = idx
+
+    log_file = os.path.join(task_path, 'logs', 'output.log')
+    text = _tail_text(log_file)
+    if not text:
+        return -1, ''
+
+    lines = text.splitlines()
+    best_idx = -1
+    current_label = ''
+    # Newest-first so the most recent recognizable stage wins.
+    for line in reversed(lines):
+        for match in _LOG_NODE_RE.finditer(line):
+            token = match.group(1).strip().lower().replace(' ', '_')
+            token = _STAGE_ALIASES.get(token.replace('_', ''), token)
+            if token in marker_to_index:
+                idx = marker_to_index[token]
+                if idx > best_idx:
+                    best_idx = idx
+                    current_label = stages[idx][1]
+                # The newest line already reflects the latest activity; return.
+                if current_label:
+                    return best_idx, current_label
+    return best_idx, current_label
+
+
+def _count_assets(task_path: str) -> int:
+    """Best-effort count of produced media files (rough progress signal)."""
+    count = 0
+    exts = {'.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm',
+            '.mp3', '.wav', '.m4a', '.aac'}
+    try:
+        for root, _dirs, files in os.walk(task_path):
+            if os.path.basename(root) in ('logs', 'checkpoints', 'upload'):
+                continue
+            for name in files:
+                if os.path.splitext(name)[1].lower() in exts:
+                    count += 1
+    except Exception:
+        pass
+    return count
+
+
+def _compute_progress(task_id: str, source: str) -> dict:
+    """Build a progress snapshot for a task, derived purely from disk state.
+
+    Returns a dict with: status (running|complete|error|stopped|idle|not_found),
+    stage_index, stage_label, current_node, percent, stages (list of labels),
+    asset_count. Never raises.
+    """
+    task_path, _is_showcase = _resolve_task_path(task_id, source)
+    if not task_path:
+        return {'status': 'not_found', 'stages': [], 'percent': 0}
+
+    wf_type = detect_workflow_type(task_id)
+    stages = _STORY_STAGES if wf_type == 'story' else _AD_STAGES
+    stage_labels = [label for _m, label in stages]
+
+    complete = is_task_complete(task_path)
+
+    # Read-only view of the tracked process status (same field /api/status uses).
+    running = False
+    tracked_status = None
+    try:
+        info = running_workflows.get(task_id)
+        if info is not None:
+            tracked_status = info.get('status')
+            proc = info.get('process')
+            if proc is not None and proc.poll() is None:
+                running = True
+                tracked_status = 'running'
+    except Exception:
+        pass
+
+    stage_index, current_node = _detect_current_stage(task_path, stages)
+    asset_count = _count_assets(task_path)
+
+    # Percent: prefer completion, else furthest-reached stage with a small
+    # in-stage bump so long nodes still show forward motion.
+    total = max(1, len(stages))
+    if complete:
+        percent = 100
+        status = 'complete'
+    else:
+        base = 0
+        if stage_index >= 0:
+            # Completed stages contribute fully; current stage counts as half.
+            base = int(round(((stage_index + 0.5) / total) * 100))
+        percent = max(2, min(97, base))
+        if running:
+            status = 'running'
+        elif tracked_status in ('stopped',):
+            status = 'stopped'
+        elif tracked_status in ('error', 'failed'):
+            status = 'error'
+        else:
+            status = 'idle'
+
+    return {
+        'status': status,
+        'workflow_type': wf_type,
+        'stage_index': stage_index,
+        'stage_label': stages[stage_index][1] if 0 <= stage_index < len(stages) else '',
+        'current_node': current_node,
+        'percent': percent,
+        'stages': stage_labels,
+        'asset_count': asset_count,
+    }
+
+
+@app.route('/api/progress/<task_id>')
+def get_progress(task_id):
+    """One-shot progress snapshot (used by the polling fallback).
+
+    Returns the same payload shape emitted by the SSE stream so the frontend
+    can share a single renderer between SSE and fallback.
+    """
+    source = request.args.get('source', '')
+    snap = _compute_progress(task_id, source)
+    if snap.get('status') == 'not_found':
+        return jsonify(snap), 404
+    return jsonify(snap)
+
+
+@app.route('/api/events/<task_id>')
+def stream_events(task_id):
+    """Server-Sent Events stream of workflow progress for a task.
+
+    Emits a JSON `progress` event whenever the derived snapshot changes, plus a
+    periodic heartbeat comment to keep proxies from closing the connection. The
+    stream ends (sends a final `done` event) once the task is complete, errored,
+    or has stopped/idled with nothing left running. The generator is fully
+    non-blocking between emits (short sleeps) and terminates cleanly on client
+    disconnect (GeneratorExit) so it never blocks the server.
+    """
+    from flask import Response, stream_with_context
+    import time
+
+    source = request.args.get('source', '')
+
+    # Fast existence check up-front so a bad id gets a clean 404 rather than an
+    # empty stream.
+    task_path, _ = _resolve_task_path(task_id, source)
+    if not task_path:
+        return jsonify({'error': 'Task not found'}), 404
+
+    def _sse(event: str, payload: dict) -> str:
+        return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+    @stream_with_context
+    def generate():
+        last_serialized = None
+        last_heartbeat = 0.0
+        # Terminal statuses that end the stream once observed as stable.
+        idle_terminal_seen = 0
+        max_lifetime = 60 * 60  # hard cap: 1h, defends against zombie streams
+        started = time.time()
+
+        # Prime the client immediately so the UI paints without waiting a tick.
+        try:
+            yield _sse('open', {'task_id': task_id})
+        except GeneratorExit:
+            return
+
+        while True:
+            try:
+                now = time.time()
+                if now - started > max_lifetime:
+                    yield _sse('done', {'status': 'timeout'})
+                    return
+
+                snap = _compute_progress(task_id, source)
+                serialized = json.dumps(snap, sort_keys=True)
+
+                if serialized != last_serialized:
+                    yield _sse('progress', snap)
+                    last_serialized = serialized
+                    last_heartbeat = now
+                elif now - last_heartbeat >= 15:
+                    # SSE comment heartbeat (ignored by EventSource but keeps
+                    # the socket and any intermediary proxy alive).
+                    yield ": keep-alive\n\n"
+                    last_heartbeat = now
+
+                status = snap.get('status')
+                if status in ('complete', 'error', 'not_found'):
+                    yield _sse('done', {'status': status})
+                    return
+
+                # For 'idle'/'stopped' we end the stream after a couple of
+                # stable reads so a paused/finished-without-final task doesn't
+                # keep the connection open forever. The frontend can reopen.
+                if status in ('idle', 'stopped'):
+                    idle_terminal_seen += 1
+                    if idle_terminal_seen >= 3:
+                        yield _sse('done', {'status': status})
+                        return
+                else:
+                    idle_terminal_seen = 0
+
+                time.sleep(1.0)
+            except GeneratorExit:
+                # Client disconnected — stop cleanly.
+                return
+            except Exception as e:  # never let the stream 500 mid-flight
+                try:
+                    yield _sse('error', {'message': str(e)})
+                except Exception:
+                    pass
+                return
+
+    headers = {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',  # disable nginx buffering if proxied
+    }
+    return Response(generate(), headers=headers)
+
+# =============================================================================
+# END W5 REGION
+# =============================================================================
+
 if __name__ == '__main__':
     app.run(debug=True, port=5001)

@@ -2443,3 +2443,141 @@ textarea::placeholder {
     color: #60a5fa;
     text-decoration: underline;
 }
+/* ============================================================================
+   W5: Pipeline progress monitor (SSE-driven). Professional, determinate
+   progress with a stage list, percent bar, current node + ETA. Matches the
+   dark-gradient product aesthetic.
+   ============================================================================ */
+.progress-monitor {
+    margin-bottom: 16px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: rgba(59, 130, 246, 0.08);
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    transition: background 0.3s ease, border-color 0.3s ease;
+    display: none; /* shown once the monitor has content */
+}
+.progress-monitor:not(:empty) { display: block; }
+
+.progress-monitor.success { background: rgba(34, 197, 94, 0.08); border-color: rgba(34, 197, 94, 0.3); }
+.progress-monitor.error   { background: rgba(239, 68, 68, 0.08); border-color: rgba(239, 68, 68, 0.3); }
+.progress-monitor.stopped { background: rgba(148, 163, 184, 0.10); border-color: rgba(148, 163, 184, 0.3); }
+.progress-monitor.idle    { opacity: 0.85; }
+
+.progress-monitor .pm-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+.progress-monitor .pm-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 0.95em;
+    color: #e5e7eb;
+}
+.progress-monitor .pm-status-icon { color: #60a5fa; }
+.progress-monitor.success .pm-status-icon { color: #22c55e; }
+.progress-monitor.error   .pm-status-icon { color: #ef4444; }
+.progress-monitor.stopped .pm-status-icon { color: #94a3b8; }
+
+.progress-monitor .pm-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-variant-numeric: tabular-nums;
+}
+.progress-monitor .pm-percent { font-weight: 700; color: #f3f4f6; font-size: 0.95em; }
+.progress-monitor .pm-eta { font-size: 0.8em; color: #9ca3af; }
+
+.progress-monitor .pm-bar {
+    position: relative;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    margin-bottom: 12px;
+}
+.progress-monitor .pm-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+    transition: width 0.5s ease;
+}
+.progress-monitor.success .pm-bar-fill { background: linear-gradient(90deg, #22c55e, #16a34a); }
+.progress-monitor.error   .pm-bar-fill { background: linear-gradient(90deg, #ef4444, #b91c1c); }
+
+.progress-monitor .pm-current {
+    font-size: 0.85em;
+    color: #cbd5e1;
+    margin-bottom: 12px;
+}
+.progress-monitor .pm-current i { color: #60a5fa; margin-right: 4px; }
+.progress-monitor .pm-current strong { color: #f3f4f6; }
+
+.progress-monitor .pm-stages {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+}
+.progress-monitor .pm-stage {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.82em;
+    color: #94a3b8;
+    padding: 2px 0;
+}
+.progress-monitor .pm-stage-dot {
+    width: 16px;
+    display: inline-flex;
+    justify-content: center;
+    font-size: 0.7em;
+}
+.progress-monitor .pm-stage.pending .pm-stage-dot { color: #4b5563; }
+.progress-monitor .pm-stage.pending .pm-stage-label { color: #6b7280; }
+.progress-monitor .pm-stage.active {
+    color: #f3f4f6;
+    font-weight: 600;
+}
+.progress-monitor .pm-stage.active .pm-stage-dot { color: #60a5fa; font-size: 0.8em; }
+.progress-monitor .pm-stage.done { color: #86efac; }
+.progress-monitor .pm-stage.done .pm-stage-dot { color: #22c55e; }
+
+/* Respect the OS "reduce motion" preference: disable spinners/marquee/particle
+   motion and long transitions for users who requested reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+    }
+    .progress-marquee { animation: none !important; }
+    .fa-spin, .fa-spinner { animation: none !important; }
+    .progress-monitor .pm-bar-fill { transition: none !important; }
+}
+html.reduced-motion #particles-js { display: none !important; }
+
+/* Touch-friendliness: enlarge tap targets on small screens and keep the
+   two-panel workspace usable by stacking panels on narrow viewports. */
+@media (max-width: 900px) {
+    .workspace-container { flex-direction: column; }
+    .assets-panel, .editor-panel { width: 100% !important; max-width: 100% !important; }
+    .btn-icon { min-width: 40px; min-height: 40px; }
+    .asset-grid { grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)) !important; }
+}
+@media (pointer: coarse) {
+    .btn-icon, .btn-stop, .btn-continue, .btn-rerun, .btn-regenerate, .btn-primary, .btn-secondary {
+        min-height: 40px;
+    }
+    #timeline-slider { height: 24px; }
+}
