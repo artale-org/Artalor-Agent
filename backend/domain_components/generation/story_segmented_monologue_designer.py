@@ -8,6 +8,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
 from domain_components.analysis.reflection import reflect_and_improve
+from domain_components.prompts.text_prompts import STORY_SEGMENTED_MONOLOGUE_TEMPLATE
 
 
 class StorySegmentSpec(BaseModel):
@@ -22,42 +23,7 @@ class StorySegmentedMonologueResult(BaseModel):
     language: str = Field(description="Language used for the segmented narration")
 
 
-STORY_SEGMENTED_MONOLOGUE_TEMPLATE = ChatPromptTemplate.from_template("""
-You are a cinematic story narrator adapting one full narration into clip-aligned voiceover segments.
-
-Original story:
-{story}
-
-Story context:
-- Theme: {theme}
-- Mood: {mood}
-- Protagonist: {protagonist}
-- Setting: {setting}
-- Visual style: {visual_style}
-- Preferred narration language: {narration_language_preference}
-- Language instruction: {narration_language_instruction}
-
-Full narration reference:
-{full_monologue_text}
-
-Storyboard clips:
-{storyboard_segments}
-
-Create segmented narration that:
-1) Produces exactly {num_segments} segments, one for each storyboard clip, in order.
-2) Keeps the same overall meaning, tone, and language as the full narration reference.
-3) Matches the visual action of each specific clip instead of reading like one unbroken paragraph.
-4) Stays inside each segment's target spoken duration and target word count.
-5) Flows naturally from segment to segment when the audio clips are concatenated.
-6) Avoids repeated introductions, repeated conclusions, and generic filler.
-7) Uses natural spoken phrasing, not captions.
-8) If a preferred narration language is provided, every segment_text must be fully in that language.
-
-Return:
-- segments, where each item includes segment_index, segment_text, and timing_notes
-- total_estimated_duration
-- language
-""")
+# STORY_SEGMENTED_MONOLOGUE_TEMPLATE is centralized in domain_components.prompts.text_prompts (imported above).
 
 
 class StorySegmentedMonologueDesigner:

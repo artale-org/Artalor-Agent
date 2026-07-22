@@ -15,6 +15,10 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.prompts.text_prompts import (
+    build_ad_script_template,
+    AD_SCRIPT_TEMPLATE,
+)
 
 # 1. Output data structure definition
 class AdScript(BaseModel):
@@ -25,98 +29,22 @@ class AdScript(BaseModel):
     audio_notes: str = Field(description="Audio music suggestions")
     duration_estimate: str = Field(description="Total duration estimate")
 
-# 2. Dynamic prompt template function
+# 2. Prompt template is centralized in domain_components.prompts.text_prompts.
+#    ``create_ad_script_template`` is kept as a stable local alias that delegates
+#    to the central builder, so existing call sites keep working unchanged.
 def create_ad_script_template(target_duration: int = 30) -> ChatPromptTemplate:
-    """
-    Create ad script template with dynamic duration allocation
-    
+    """Create an ad-script template for ``target_duration`` (delegates to prompts pkg).
+
     Args:
-        target_duration: Target video duration in seconds (default: 30)
-    
+        target_duration: Target video duration in seconds (default: 30).
+
     Returns:
-        ChatPromptTemplate configured for the target duration
+        A ``ChatPromptTemplate`` configured for the target duration.
     """
-    # Calculate time allocation based on target duration
-    # Proportions: Hook ~15%, Main ~70%, CTA ~15%
-    hook_duration = max(2, int(target_duration * 0.15))
-    main_duration = max(5, int(target_duration * 0.70))
-    cta_duration = max(2, int(target_duration * 0.15))
-    
-    # Adjust hook duration range text
-    if hook_duration < 3:
-        hook_range = f"{hook_duration} seconds"
-    else:
-        hook_range = f"{hook_duration-1}-{hook_duration+1} seconds"
-    
-    # Adjust main duration range text
-    if main_duration < 8:
-        main_range = f"{main_duration-1}-{main_duration+1} seconds"
-    else:
-        main_range = f"{main_duration-3}-{main_duration+2} seconds"
-    
-    # Adjust CTA duration range text
-    if cta_duration < 3:
-        cta_range = f"{cta_duration} seconds"
-    else:
-        cta_range = f"{cta_duration-1}-{cta_duration+1} seconds"
-    
-    template_text = f"""
-You are a professional advertising copywriter and strategist. Based on the product analysis results, create an engaging advertisement script.
-
-Advertisement requirement:
-{{requirement}}
-
-Product analysis results:
-- Product category: {{product_category}}
-- Visual style: {{visual_style}}
-- Target audience: {{target_audience}}
-- Core selling points: {{selling_points}}
-- Emotional keywords: {{mood_keywords}}
-- Main colors: {{color_palette}}
-
-Reference image understanding (align visuals with the user's actual product; do not invent new products):
-{{reference_image_context}}
-
-Please create a {target_duration}-second advertisement script with the following structure:
-
-1. **Opening Hook** ({hook_range}):
-   - Quick attention-grabbing opening
-   - Resonate with target audience
-   - Can be a question, surprise, or emotional trigger
-
-2. **Main Content** ({main_range}):
-   - Highlight product's core selling points
-   - Show product usage scenarios or effects
-   - Emphasize product value and experience
-
-3. **Call to Action** ({cta_range}):
-   - Clear guidance for purchase or learning more
-   - Create urgency or uniqueness
-   - Brand reinforcement
-
-4. **Visual Presentation Notes**:
-   - Detailed description of visuals for each stage
-   - Design compositions based on product features
-   - Consider color, lighting, composition and other visual elements
-
-5. **Audio Music Suggestions**:
-   - Music style and rhythm suggestions
-   - Match product character and target audience
-   - Sound effect suggestions
-
-Requirements:
-- Copy should be concise and powerful, easy to understand and remember
-- Make full use of product's unique selling points
-- Visual descriptions should be specific for image and video generation
-- Overall style should be consistent with product character
-- Consider effectiveness on social media platforms
-- Total duration should be approximately {target_duration} seconds
-"""
-    
-    return ChatPromptTemplate.from_template(template_text)
+    return build_ad_script_template(target_duration)
 
 # Keep default template for backward compatibility
-AD_SCRIPT_TEMPLATE = create_ad_script_template(30)
+# (AD_SCRIPT_TEMPLATE imported from the central prompts package.)
 
 # 3. Business component class
 class AdScriptWriter:

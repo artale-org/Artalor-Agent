@@ -16,6 +16,10 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
 from domain_components.analysis.reflection import reflect_and_improve
+from domain_components.prompts.text_prompts import (
+    SHOT_PLAN_TEMPLATE,
+    build_ad_storyboard_template,
+)
 
 # ---------------------------------------------------------------------------
 # Sane bounds for content-aware shot planning so downstream never explodes.
@@ -64,146 +68,41 @@ class ShotPlan(BaseModel):
     shots: List[ShotPlanItem] = Field(description="Ordered list of planned shots")
 
 
-SHOT_PLAN_TEMPLATE = ChatPromptTemplate.from_template("""
-You are a professional advertisement director planning the SHOT LIST for a short ad.
-Decide, based on the product, the story and the target duration, HOW MANY shots the ad
-needs and WHAT KIND of shot each one is (close-up, wide, motion, medium, detail,
-establishing). Vary shot types and camera moves for pacing and visual interest.
-
-Target total duration: ~{target_duration} seconds.
-Each shot becomes one generated video clip of ~{video_duration_per_clip} seconds, so the
-number of shots should be roughly target_duration / clip_duration, but you may adjust it
-by +/-1 when the content genuinely benefits (e.g. an extra detail close-up of a key
-selling point, or fewer shots for a very short ad).
-
-HARD BOUNDS: num_frames MUST be an integer between {min_frames} and {max_frames} inclusive.
-
-Advertisement script:
-- Opening: {hook}
-- Main content: {main_content}
-- Call to action: {call_to_action}
-- Visual notes: {visual_notes}
-
-Product features:
-- Category: {product_category}
-- Visual style: {visual_style}
-- Core selling points: {selling_points}
-
-ACTUAL PRODUCT (from reference image analysis) — plan shots that showcase these real features:
-{reference_image_context}
-
-Planning rules:
-1) Choose a shot count that fits the duration AND the number of distinct selling points to show.
-2) Ensure variety: do NOT make every shot the same type. Mix close-ups (product detail),
-   wide/establishing (context/lifestyle) and motion (dynamic reveal / interaction).
-3) Front-load a hook shot, dedicate the core to product showcase, and end with a CTA shot.
-4) Each shot needs a clear purpose tied to a real product feature or the ad message.
-5) approx_duration_seconds should sum to roughly the target duration.
-
-Return the structured shot plan.
-""")
+# SHOT_PLAN_TEMPLATE is centralized in domain_components.prompts.text_prompts
+# (imported above). Kept importable at module scope for backward compatibility.
 
 
-# 2. Dynamic prompt template function
+# 2. Ad-storyboard template builder (delegates to the central prompts package).
 def create_ad_storyboard_template(
     target_duration: int = 30,
     video_duration_per_clip: float = 5.0,
     num_frames: Optional[int] = None,
     shot_plan_text: str = "",
 ) -> ChatPromptTemplate:
-    """Create ad storyboard template.
+    """Create the ad-storyboard template (delegates to prompts pkg).
+
+    Thin, stable local wrapper preserving this module's public signature while the
+    prompt text lives centrally. Passes this module's ``MIN_FRAMES``/``MAX_FRAMES``
+    bounds so behaviour is unchanged.
 
     Args:
         target_duration: Target total video duration in seconds.
         video_duration_per_clip: Duration of each generated video clip.
-        num_frames: Explicit frame count (from the content-aware shot plan). When
-            ``None`` we fall back to the legacy arithmetic estimate so the template
-            remains usable standalone / for backward compatibility.
-        shot_plan_text: Rendered content-aware shot plan injected into the prompt so
-            the storyboard follows the planned shot types and pacing.
+        num_frames: Explicit frame count from the content-aware shot plan; when
+            ``None`` a legacy arithmetic estimate is used.
+        shot_plan_text: Rendered content-aware shot plan injected into the prompt.
 
     Returns:
-        ChatPromptTemplate configured for the target duration and shot plan.
+        A ``ChatPromptTemplate`` configured for the target duration and shot plan.
     """
-    if num_frames is None:
-        # Legacy fallback (kept only for standalone/backward-compat use).
-        num_frames = max(MIN_FRAMES, min(MAX_FRAMES, int(target_duration / video_duration_per_clip + 0.5)))
-    num_frames = max(MIN_FRAMES, min(MAX_FRAMES, int(num_frames)))
-
-    # Calculate duration per frame (should approximately equal video_duration_per_clip)
-    duration_per_frame = target_duration / num_frames
-
-    shot_plan_block = shot_plan_text.strip() if shot_plan_text else "No explicit shot plan provided; design balanced shots."
-
-    template_text = f"""
-You are a professional advertisement storyboard designer. Based on the advertisement script, product analysis and the SHOT PLAN below, design a detailed advertisement storyboard.
-
-⚠️ **CRITICAL AUDIO REQUIREMENT - READ FIRST** ⚠️
-The video generation model will create videos WITH audio. You MUST specify ONLY ambient/environmental sounds in your descriptions.
-- ✅ ALLOWED AUDIO: footsteps, wind, water flowing, paper rustling, fabric sounds, product interaction sounds, ambient room tone
-- ❌ STRICTLY FORBIDDEN: human voice, narration, speech, music, BGM, singing, voiceover, talking
-- WHY: The final video will have professional voiceover and BGM added separately in post-production
-- CONSEQUENCE: If you include narration/music in video descriptions, the final result will have overlapping audio tracks
-
-**CONTENT-AWARE SHOT PLAN** (follow this shot list — one storyboard frame per planned shot):
-{shot_plan_block}
-
-Advertisement script:
-- Opening: {{hook}}
-- Main content: {{main_content}}
-- Call to action: {{call_to_action}}
-- Visual notes: {{visual_notes}}
-
-Product features:
-- Product category: {{product_category}}
-- Visual style: {{visual_style}}
-- Core selling points: {{selling_points}}
-- Color scheme: {{color_palette}}
-
-**CRITICAL PRODUCT REFERENCE** (All frames MUST maintain exact product consistency):
-{{reference_image_context}}
-
-**⚠️ MANDATORY REQUIREMENT - PRODUCT CONSISTENCY**:
-The user has provided ACTUAL PRODUCT IMAGE(S). You MUST:
-1. Use the EXACT product described in the reference images above
-2. Maintain IDENTICAL visual characteristics: shape, color, material, distinctive features
-3. DO NOT create, modify, or imagine a different product
-4. DO NOT change product colors, shape, branding, or any visual features
-5. Every frame description must reference specific product features from the analysis above
-
-**CRITICAL**: Design EXACTLY {num_frames} storyboards (total duration: ~{target_duration} seconds), one per planned shot, preserving the planned shot_type and camera movement for each.
-
-IMPORTANT: Each storyboard frame will be converted into a single video clip that is approximately {video_duration_per_clip:.1f} seconds long.
-Therefore, allocate approximately {duration_per_frame:.1f} seconds per frame.
-
-Each storyboard includes:
-- **Scene Type**: Functional positioning of the storyboard (align with the plan)
-- **Shot Type**: The planned shot type (close-up / wide / motion / medium / detail / establishing)
-- **Duration**: Specific time allocation (~{duration_per_frame:.1f} seconds per frame, total ~{target_duration} seconds)
-- **First Frame Description**: Detailed static scene description
-  * MUST explicitly mention the EXACT product with its specific features from reference
-  * MUST include: product shape, color, distinctive features, material, brand elements
-- **Last Frame Description**: Scene at the end of storyboard (CRITICAL: this is the target end state)
-  * MUST explicitly mention the EXACT product with its specific features from reference
-  * MUST maintain all product characteristics from first frame
-- **Video Description**: Dynamic changes from first to last frame
-  * CRITICAL: Must describe the motion/transition that leads to the EXACT scene in "Last Frame Description"
-  * Focus on: camera movement (match the planned shot), subject motion, lighting changes
-  * **AUDIO REQUIREMENT**: Only ambient/environmental sounds (NO narration, NO background music, NO voiceover)
-- **Camera Movement**: Camera techniques like push/pull/pan/tilt (match the shot plan)
-- **Text Overlay**: Copy content to be added
-- **Transition Effect**: Connection with next storyboard
-
-**Key Principles**:
-1. **Product Consistency**: All storyboards must feature the same product provided by the user
-2. **Shot Variety**: Follow the planned shot types so pacing stays dynamic (not all shots identical)
-3. **Visual Coherence**: Maintain unified overall visual style
-4. **Practicality**: Descriptions should be specific and executable for AI generation
-5. **Duration Accuracy**: MUST generate EXACTLY {num_frames} frames, each ~{duration_per_frame:.1f} seconds, totaling ~{target_duration} seconds
-6. **Audio Guidelines**: Video descriptions should ONLY reference ambient/environmental sounds
-"""
-
-    return ChatPromptTemplate.from_template(template_text)
+    return build_ad_storyboard_template(
+        target_duration=target_duration,
+        video_duration_per_clip=video_duration_per_clip,
+        num_frames=num_frames,
+        shot_plan_text=shot_plan_text,
+        min_frames=MIN_FRAMES,
+        max_frames=MAX_FRAMES,
+    )
 
 # Keep default template for backward compatibility
 AD_STORYBOARD_TEMPLATE = create_ad_storyboard_template(30, 5.0)

@@ -16,6 +16,10 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
 from domain_components.analysis.reflection import reflect_and_improve
+from domain_components.prompts.text_prompts import (
+    AD_MONOLOGUE_TEMPLATE,
+    AD_SEGMENTED_MONOLOGUE_TEMPLATE,
+)
 
 
 class AdMonologueSpec(BaseModel):
@@ -25,35 +29,7 @@ class AdMonologueSpec(BaseModel):
     monologue_text: str = Field(description="Final monologue text for voiceover")
 
 
-AD_MONOLOGUE_TEMPLATE = ChatPromptTemplate.from_template("""
-You are a senior advertising copywriter and voiceover director. Design a concise, production-ready monologue for the advertisement below.
-
-Advertisement requirement:
-{requirement}
-
-Product analysis (if provided):
-- Category: {product_category}
-- Visual style: {visual_style}
-- Selling points: {selling_points}
-- Mood: {mood_keywords}
-- Colors: {color_palette}
-
-Script highlights (if provided):
-- Hook: {hook}
-- Main content: {main_content}
-- Call to action: {call_to_action}
-
-Reference image understanding (if provided):
-{reference_image_context}
-
-Storyboard theme (if provided): {visual_theme}
-
-Constraints:
-1) The monologue must align with the user's real product (do not invent a different product).
-2) Keep the text clear and impactful; suitable for voiceover.
-3) Prefer ~12-25 seconds of speech for typical 20-30s ads, unless content needs shorter/longer pacing.
-4) Provide: language (e.g., en), voice_style, pacing, and monologue_text.
-""")
+# AD_MONOLOGUE_TEMPLATE is centralized in domain_components.prompts.text_prompts (imported above).
 
 
 class AdMonologueDesigner:
@@ -159,47 +135,7 @@ class AdSegmentedMonologueResult(BaseModel):
 
 
 # Template for segmented monologue
-AD_SEGMENTED_MONOLOGUE_TEMPLATE = ChatPromptTemplate.from_template("""
-You are an expert advertisement copywriter creating segmented voiceover scripts.
-
-Create voiceover text for each video segment based on the storyboard and overall context:
-
-Product requirement: {requirement}
-Product category: {product_category}
-Visual style: {visual_style}
-Key selling points: {selling_points}
-Mood/emotions: {mood_keywords}
-
-Overall script context:
-- Hook: {hook}
-- Main content: {main_content}
-- Call to action: {call_to_action}
-
-Reference image understanding: {reference_image_context}
-
-Storyboard segments:
-{storyboard_segments}
-
-Create a voiceover script for each segment that:
-1) Matches the visual content of that specific segment
-2) Flows naturally from one segment to the next
-3) Maintains overall narrative coherence
-4) STRICT: You must output exactly {num_segments} segments (one per storyboard item), in order
-
-CRITICAL WORD COUNT REQUIREMENT:
-5) CRITICAL: Each segment has a "Target word count" field (e.g., "5-8" or "1-2")
-You MUST generate EXACTLY the number of words within that range for each segment
-7) Count ONLY actual words (nouns, verbs, adjectives, etc.), NOT punctuation or symbols
-8) If target is "1-2", generate 1 or 2 words ONLY. If "5-8", generate 5-8 words ONLY.
-9) Being even one word over or under the range is UNACCEPTABLE
-
-ADDITIONAL REQUIREMENTS:
-10) Keep the language natural and engaging within the word count constraint
-11) Ensure the last segment includes a clear call-to-action
-12) Natural speech rate: approximately 2-3 words per second
-
-Provide segments as a structured list with timing guidance.
-""")
+# AD_SEGMENTED_MONOLOGUE_TEMPLATE is centralized in domain_components.prompts.text_prompts (imported above).
 
 
 class AdSegmentedMonologueDesigner:

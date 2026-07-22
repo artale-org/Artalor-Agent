@@ -7,6 +7,10 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.prompts.text_prompts import (
+    STORY_MONOLOGUE_TEMPLATE,
+    STORY_MONOLOGUE_TRANSLATION_TEMPLATE,
+)
 
 
 class StoryMonologueSpec(BaseModel):
@@ -16,46 +20,7 @@ class StoryMonologueSpec(BaseModel):
     monologue_text: str = Field(description="Production-ready narration text sized to the target runtime of the full video")
 
 
-STORY_MONOLOGUE_TEMPLATE = ChatPromptTemplate.from_template("""
-You are a story narrator and trailer writer creating a short voiceover for a finished story video.
-
-Original story:
-{story}
-
-Story context:
-- Theme: {theme}
-- Mood: {mood}
-- Protagonist: {protagonist}
-- Setting: {setting}
-- Visual style: {visual_style}
-- Target duration: {target_duration} seconds
-- Preferred narration language: {narration_language_preference}
-- Language instruction: {narration_language_instruction}
-- Spoken length target: {spoken_length_guidance}
-- Approximate word target: {word_budget_guidance}
-- Sentence guidance: {sentence_guidance}
-
-Scene summaries:
-{scene_descriptions}
-
-Write a narration that:
-1) Summarizes what the story is about.
-2) Reflects the emotional tone of the story.
-3) Frames the role of the final video as a visual retelling of the story.
-4) Sounds natural when spoken as one continuous voiceover track.
-5) Avoids literal scene-by-scene captioning.
-6) Fills most of the requested runtime instead of reading like a short trailer tag.
-7) Uses enough detail to match the target duration while still sounding natural.
-8) Does not pad with repetition, filler, or generic conclusions.
-9) If a preferred narration language is provided, write the monologue_text fully in that language and set the language field accordingly.
-10) Never default back to English when a non-English narration language is requested.
-
-Provide:
-- language
-- voice_style
-- pacing
-- monologue_text
-""")
+# STORY_MONOLOGUE_TEMPLATE is centralized in domain_components.prompts.text_prompts (imported above).
 
 
 class StoryMonologueDesigner:
@@ -184,24 +149,7 @@ class StoryMonologueDesigner:
 
             preferred_language = mapped_inputs.get('narration_language_preference')
             if preferred_language and preferred_language not in {"Not provided", "English"} and data.get('monologue_text'):
-                translation_prompt = ChatPromptTemplate.from_template("""
-You are a professional story narrator localizing a voiceover script.
-
-Target language: {target_language}
-Instruction: {language_instruction}
-
-Current voice style: {voice_style}
-Current pacing: {pacing}
-
-Rewrite the following narration fully in the target language.
-- Keep the meaning, cinematic tone, pacing, and approximate spoken length.
-- Do not summarize it further.
-- Do not leave the output in English.
-- Return only the rewritten narration text.
-
-Narration:
-{monologue_text}
-""")
+                translation_prompt = STORY_MONOLOGUE_TRANSLATION_TEMPLATE
                 translated = node.chat_model.invoke(
                     translation_prompt.format_messages(
                         target_language=preferred_language,
