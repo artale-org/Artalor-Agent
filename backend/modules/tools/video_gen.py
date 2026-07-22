@@ -21,6 +21,7 @@ from modules.tools.reliability import (
     call_external,
     run_replicate_prediction,
 )
+from domain_components.prompts.video_prompts import enrich_video_prompt
 try:
     import fal_client
 except Exception:
@@ -397,6 +398,14 @@ def generate_video(prompt, start_image_path, end_image_path, model='kwaivgi/klin
     # cooperative-stop predicate. Popped so they never leak into model inputs.
     max_retries = kwargs.pop('max_retries', None)
     should_abort = kwargs.pop('should_abort', None)
+
+    # V2: prompt-text construction is centralized in the prompts package. The
+    # storyboard designer already authors the ambient-sound-only constraint into
+    # ``video_description``; this optional, idempotent pass can reinforce it when a
+    # caller opts in via ``ensure_ambient_audio=True``. It defaults to OFF so the
+    # forwarded prompt is byte-for-byte unchanged for every existing call site.
+    ensure_ambient_audio = kwargs.pop('ensure_ambient_audio', False)
+    prompt = enrich_video_prompt(prompt, ensure_ambient=ensure_ambient_audio)
 
     # Check if converted keys are in kwargs (from key conversion)
     # If so, we don't need start_image_path/end_image_path parameters

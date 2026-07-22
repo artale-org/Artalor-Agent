@@ -24,6 +24,7 @@ from modules.tools.reliability import (
     call_external,
     run_replicate_prediction,
 )
+from domain_components.prompts.image_prompts import build_consistency_instruction
 try:
     import fal_client
 except Exception:
@@ -34,12 +35,8 @@ def _gpt_gen(prompt: str, model="dall-e-3", ref_image_path=None) -> str:
     client = OpenAI()
     
     if ref_image_path is not None:
-        # Enhance prompt for product consistency
-        consistency_instruction = (
-            " Maintain EXACT product consistency with reference image: "
-            "same shape, colors, materials, distinctive features, brand elements. "
-            "Do NOT modify the product appearance."
-        )
+        # Enhance prompt for product consistency (centralized in the prompts pkg).
+        consistency_instruction = build_consistency_instruction(variant="gpt_edit")
         # Filter sensitive words from prompt
         filtered_prompt = filter_description(prompt + consistency_instruction) + ' based on the reference image'
         print(f"🔍 [image_gen] Original prompt: {prompt[:100]}...")
@@ -122,14 +119,10 @@ def _kling_gen(prompt: str, ref_image_path=None, model='kling-v2', *,
     from modules.tools.kling_get_api_key import get_kling_image_api_key
     api_key = get_kling_image_api_key()
 
-    # Enhance prompt when using reference images
+    # Enhance prompt when using reference images (centralized in the prompts pkg).
     enhanced_prompt = prompt
     if ref_image_path and os.path.exists(ref_image_path):
-        enhanced_prompt = (
-            f"{prompt} "
-            "Based on reference image provided, maintain EXACT product appearance: "
-            "same shape, colors, materials, distinctive features, and brand elements."
-        )
+        enhanced_prompt = f"{prompt} {build_consistency_instruction(variant='kling')}"
         # Truncate if needed (Kling has 500 char limit)
         if len(enhanced_prompt) > 500:
             # Keep most important part
@@ -235,17 +228,11 @@ def _kling_gen(prompt: str, ref_image_path=None, model='kling-v2', *,
 
 def _replicate_gen(prompt: str, model="black-forest-labs/flux-1.1-pro", ref_image_path=None, *,
                    max_retries=None, should_abort=None, **kwargs) -> str:
-    # Enhance prompt when using reference images
+    # Enhance prompt when using reference images (centralized in the prompts pkg).
     enhanced_prompt = prompt
     if ref_image_path is not None and len(ref_image_path) > 0:
         # Add strong consistency instruction for models that support reference images
-        enhanced_prompt = (
-            f"{prompt}\n\n"
-            "IMPORTANT: Use the reference image(s) provided to maintain EXACT visual consistency. "
-            "The product/subject in the generated image MUST match the reference image precisely in terms of: "
-            "shape, color, material, distinctive features, brand elements, and overall appearance. "
-            "Do NOT modify or reimagine the product - maintain identical visual characteristics."
-        )
+        enhanced_prompt = f"{prompt}{build_consistency_instruction(variant='replicate')}"
         print(f"🎯 [replicate_gen] Improved prompt with consistency instructions")
     
     inputs = {

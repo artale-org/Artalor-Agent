@@ -121,27 +121,36 @@ def reflect_threshold(kind: Optional[str] = None) -> float:
 # ---------------------------------------------------------------------------
 _CRITIQUE_FOCUS = {
     "product_analysis": (
-        "Judge whether the product analysis is grounded in the actual product "
-        "image and requirement: coverage of real selling points, accuracy of "
-        "category/visual-style/color inference, and whether mood keywords and "
-        "target audience are specific rather than generic."
+        "Judge whether the analysis is genuinely grounded in the actual product "
+        "image and requirement: are the category, visual style and colours read "
+        "from what is visible (not guessed from text)? Are the selling points real "
+        "differentiators rather than restated features? Are mood keywords and "
+        "target audience specific enough to change a creative decision rather than "
+        "generic filler?"
     ),
     "storyboard_design": (
-        "Judge shot pacing and variety (are shot types / camera moves varied and "
-        "purposeful?), coverage of the product's selling points across frames, "
-        "duration allocation vs the target duration, product-consistency grounding "
-        "in the reference image, and overall narrative coherence opening->CTA."
+        "Judge the storyboard as a director would: (1) does the opening frame hook "
+        "in the first beat and does one core message carry through to a clear CTA "
+        "frame? (2) are shot types and camera moves varied and purposeful, not "
+        "repetitive? (3) does the shot count and per-frame duration fit the target "
+        "runtime? (4) does every frame preserve exact product identity from the "
+        "reference (shape, colour, material, branding)? (5) do video descriptions "
+        "keep the ambient-sound-only rule (no baked-in voice/music)? (6) is the "
+        "visual style coherent frame to frame?"
     ),
     "segmented_monologue": (
-        "Judge segment duration/word-count allocation vs each clip, narrative "
-        "coherence and flow between segments, coverage of key selling points, and "
-        "whether the final segment has a clear call to action."
+        "Judge the segmented voiceover: (1) does each segment respect its target "
+        "word-count / spoken-duration window? (2) do the segments flow as one "
+        "coherent narration when concatenated, without repeated intros/outros or "
+        "filler? (3) is each segment matched to its clip's on-screen action? (4) do "
+        "the segments together cover the key selling points and does the final "
+        "segment land a single clear call to action?"
     ),
 }
 
 _GENERIC_FOCUS = (
-    "Judge coverage of the brief, internal consistency, level of concrete "
-    "actionable detail, and overall coherence."
+    "Judge coverage of the brief, internal consistency, the level of concrete and "
+    "actionable detail, and overall coherence from opening to close."
 )
 
 
