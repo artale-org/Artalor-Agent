@@ -25,6 +25,12 @@ from modules.tools.reliability import run_replicate_prediction
 from moviepy import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, concatenate_audioclips
 from moviepy.audio.AudioClip import AudioArrayClip
 
+# NOTE: moviepy 2.x API. Video effects (crossfade/fade) live under
+# ``moviepy.video.fx`` as effect CLASSES applied via ``clip.with_effects([...])``.
+# ``TextClip``/``CompositeVideoClip`` are used for burned-in subtitles. All of
+# these are imported lazily inside helpers so a missing/altered moviepy build
+# degrades gracefully instead of breaking module import.
+
 
 # Define structured output data model
 class Narration(BaseModel):
@@ -200,6 +206,214 @@ def _make_silence(duration_s: float, fps: int = 44100, channels: int = 2) -> Aud
     arr = np.zeros((num_samples, max(1, channels)), dtype=np.float32)
     return AudioArrayClip(arr, fps=fps).with_duration(duration_s)
 
+
+# --- Added (V3 editor): transition + subtitle helpers -----------------------
+# Candidate font paths for subtitle rendering. moviepy 2.x renders text via
+# Pillow (no ImageMagick), but still needs a resolvable TrueType font file.
+_SUBTITLE_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/Library/Fonts/Arial.ttf",
+    "C:\\Windows\\Fonts\\arialbd.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
+)
+
+
+def _resolve_subtitle_font(preferred: str = None) -> Union[str, None]:
+    """Return a usable TrueType font path for subtitles, or ``None`` if none found.
+
+    Tries an explicit ``preferred`` path first, then a list of common system
+    fonts. Returning ``None`` lets the caller skip captions gracefully rather
+    than crash when no font is available.
+    """
+    candidates = ([preferred] if preferred else []) + list(_SUBTITLE_FONT_CANDIDATES)
+    for path in candidates:
+        try:
+            if path and os.path.exists(path):
+                return path
+        except Exception:
+            continue
+    # Last resort: probe fontconfig for any TrueType face.
+    try:
+        import subprocess
+
+        out = subprocess.run(
+            ["fc-match", "-f", "%{file}", "sans"],
+            capture_output=True, text=True, timeout=5,
+        )
+        cand = (out.stdout or "").strip()
+        if cand and os.path.exists(cand):
+            return cand
+    except Exception:
+        pass
+    return None
+
+
+def _apply_crossfade_transitions(video_segments: list, fade_duration: float):
+    """Concatenate ``video_segments`` with a crossfade transition between clips.
+
+    Uses moviepy 2.x ``CrossFadeIn`` effect + ``concatenate_videoclips(method="compose",
+    padding=-fade)`` so consecutive clips overlap and dissolve into each other.
+    On any failure this returns ``None`` so the caller can fall back to plain
+    chained concatenation (fail-safe).
+
+    Args:
+        video_segments: ordered list of ``VideoFileClip`` (already muxed audio).
+        fade_duration: crossfade length in seconds (clamped to a safe range).
+
+    Returns:
+        The composed clip, or ``None`` if the transition could not be built.
+    """
+    if not video_segments or len(video_segments) < 2 or fade_duration <= 0:
+        return None
+    try:
+        import moviepy.video.fx as vfx
+
+        # Clamp fade so it can never exceed the shortest clip (avoids negative
+        # durations / empty overlaps that would corrupt the timeline).
+        min_dur = min(float(getattr(c, "duration", 0) or 0) for c in video_segments)
+        safe_fade = float(max(0.05, min(fade_duration, max(0.05, min_dur * 0.5))))
+
+        processed = []
+        for idx, clip in enumerate(video_segments):
+            if idx > 0:
+                # Fade the incoming clip in; overlap is created by negative padding.
+                processed.append(clip.with_effects([vfx.CrossFadeIn(safe_fade)]))
+            else:
+                processed.append(clip)
+
+        composed = concatenate_videoclips(
+            processed, method="compose", padding=-safe_fade,
+        )
+        print(f"🎞️ [VideoMux] Applied {safe_fade:.2f}s crossfade between {len(video_segments)} clips")
+        return composed
+    except Exception as e:
+        print(f"⚠️ [VideoMux] Crossfade transition failed, falling back to plain concat: {e}")
+        return None
+
+
+def _build_subtitle_clips(
+    subtitle_texts: list,
+    segment_windows: list,
+    video_size: tuple,
+    font: str = None,
+    font_size: int = None,
+) -> list:
+    """Build timed :class:`TextClip` caption overlays for each segment.
+
+    Each caption is bottom-positioned with a readable stroke + semi-transparent
+    background box and shown for the duration of its segment. Any individual
+    caption that fails to render is skipped (returns whatever succeeded), and a
+    missing font makes the whole feature no-op — captions never crash the render.
+
+    Args:
+        subtitle_texts: per-segment caption strings (aligned with segments).
+        segment_windows: list of ``(start, end)`` times (seconds) on the final timeline.
+        video_size: ``(width, height)`` of the composed video.
+        font: optional explicit TrueType font path.
+        font_size: optional caption font size; auto-derived from height if None.
+
+    Returns:
+        List of positioned/timed ``TextClip`` overlays (possibly empty).
+    """
+    if not subtitle_texts or not segment_windows:
+        return []
+    font_path = _resolve_subtitle_font(font)
+    if not font_path:
+        print("⚠️ [VideoMux] No usable subtitle font found; skipping captions")
+        return []
+
+    try:
+        from moviepy import TextClip
+    except Exception as e:
+        print(f"⚠️ [VideoMux] TextClip unavailable; skipping captions: {e}")
+        return []
+
+    width, height = int(video_size[0]), int(video_size[1])
+    fsize = int(font_size) if font_size else max(20, int(height * 0.055))
+    box_width = int(width * 0.9)
+    bottom_margin = int(height * 0.08)
+
+    overlays = []
+    for text, window in zip(subtitle_texts, segment_windows):
+        if not text or not str(text).strip():
+            continue
+        try:
+            start, end = float(window[0]), float(window[1])
+        except Exception:
+            continue
+        dur = max(0.0, end - start)
+        if dur <= 0.05:
+            continue
+        caption = str(text).strip()
+        try:
+            tc = TextClip(
+                text=caption,
+                font=font_path,
+                font_size=fsize,
+                color="white",
+                stroke_color="black",
+                stroke_width=max(1, fsize // 20),
+                bg_color=(0, 0, 0, 140),  # semi-transparent black box (RGBA)
+                method="caption",
+                text_align="center",
+                size=(box_width, None),
+            )
+            tc = (
+                tc.with_start(start)
+                .with_duration(dur)
+                .with_position(("center", height - tc.h - bottom_margin))
+            )
+            overlays.append(tc)
+        except Exception as e:
+            # Fall back to a plain (no background) caption for this segment only.
+            try:
+                tc = TextClip(
+                    text=caption, font=font_path, font_size=fsize,
+                    color="white", stroke_color="black",
+                    stroke_width=max(1, fsize // 20), method="caption",
+                    text_align="center", size=(box_width, None),
+                )
+                tc = (
+                    tc.with_start(start).with_duration(dur)
+                    .with_position(("center", height - tc.h - bottom_margin))
+                )
+                overlays.append(tc)
+            except Exception as e2:
+                print(f"⚠️ [VideoMux] Skipping caption '{caption[:30]}...': {e2 or e}")
+                continue
+    if overlays:
+        print(f"📝 [VideoMux] Built {len(overlays)} subtitle overlay(s)")
+    return overlays
+
+
+def _clip_windows(video_segments: list, transition_fade: float) -> list:
+    """Compute ``(start, end)`` timeline windows for each segment.
+
+    When a crossfade is applied, each successive clip starts ``transition_fade``
+    seconds earlier (overlap), matching ``concatenate_videoclips(padding=-fade)``.
+    With no transition, clips are laid end-to-end. Used to time subtitles.
+    """
+    windows = []
+    cursor = 0.0
+    if not video_segments:
+        return windows
+    min_dur = min(float(getattr(c, "duration", 0) or 0) for c in video_segments)
+    safe_fade = 0.0
+    if transition_fade and transition_fade > 0 and len(video_segments) >= 2:
+        safe_fade = float(max(0.05, min(transition_fade, max(0.05, min_dur * 0.5))))
+    for idx, clip in enumerate(video_segments):
+        dur = float(getattr(clip, "duration", 0) or 0)
+        if idx > 0 and safe_fade > 0:
+            cursor -= safe_fade
+        windows.append((cursor, cursor + dur))
+        cursor += dur
+    return windows
+
+
 def mux_video_with_audio_segments(
     video_paths: list,
     narration_paths: list = None,
@@ -213,28 +427,70 @@ def mux_video_with_audio_segments(
     bgm_volume: float = 0.90,
     normalize: bool = True,
     fade_duration: float = 0.5,
+    transition_duration: float = None,
+    subtitle_enable: bool = False,
+    subtitle_texts: list = None,
+    subtitle_font: str = None,
+    subtitle_font_size: int = None,
+    narration_target_rms: float = 0.12,
+    video_target_rms: float = 0.10,
+    bgm_target_rms: float = 0.08,
+    output_fps: int = None,
+    output_preset: str = "medium",
+    output_bitrate: str = None,
+    output_audio_bitrate: str = "192k",
 ) -> str:
     """
     Merge multiple video segments with either segmented narration or one full narration track, plus optional BGM.
-    
+
     Audio Processing with Normalization:
     1. For each video segment:
        - Preserve original video audio (normalized, scaled by video_volume or video_volumes[i])
        - Add narration/TTS (normalized, scaled to narration_volume)
        - Mix both tracks together
-    2. Concatenate all video segments
+    2. Concatenate all video segments (with an optional crossfade transition)
     3. Optionally add a full narration track to the concatenated video
     4. Add BGM to final video (normalized, scaled to bgm_volume)
-    
+    5. Optionally burn timed subtitle captions onto the video
+    6. Write a broadly-compatible H.264 + AAC file (faststart for web playback)
+
     Args:
         video_volumes: Optional list of per-segment video volumes. If provided, overrides video_volume.
                       If not provided or shorter than video_paths, falls back to video_volume.
-    
+        fade_duration: BGM fade in/out length (seconds). Also used as the default
+                      inter-clip crossfade length when ``transition_duration`` is None.
+        transition_duration: crossfade length between clips (seconds). Falls back to
+                      ``fade_duration`` when None; set 0 to disable transitions. Any
+                      transition failure degrades to plain concatenation (fail-safe).
+        subtitle_enable: when True, burn ``subtitle_texts`` as bottom captions timed
+                      per segment. Missing fonts / TextClip errors skip captions.
+        subtitle_texts: per-segment caption strings aligned with ``video_paths``.
+        subtitle_font: optional explicit TrueType font path for captions.
+        subtitle_font_size: optional caption font size (auto-derived from height if None).
+        narration_target_rms / video_target_rms / bgm_target_rms: RMS normalization
+                      targets controlling relative loudness (narration loudest so it
+                      stays audible above ambient video + BGM).
+        output_fps / output_preset / output_bitrate / output_audio_bitrate: libx264/AAC
+                      encoding knobs. faststart is enabled via ``ffmpeg_params`` for web.
+
     All audio tracks are normalized first (RMS-based) to ensure consistent loudness,
     then scaled to appropriate levels before mixing to prevent volume inconsistencies.
+    Every enhancement (transition / subtitle / faststart) is fail-safe: on failure the
+    function degrades to the simpler working path and still produces a valid video.
     """
     if not video_paths or not any(os.path.exists(vp) for vp in video_paths if vp):
         raise ValueError("No valid video paths provided")
+
+    # Resolve effective crossfade length: explicit transition_duration wins,
+    # else reuse fade_duration; clamp to a safe non-negative value.
+    if transition_duration is None:
+        transition_duration = fade_duration if fade_duration is not None else 0.4
+    try:
+        transition_duration = float(transition_duration)
+    except Exception:
+        transition_duration = 0.4
+    if transition_duration < 0:
+        transition_duration = 0.0
     
     # Load valid videos
     video_segments = []
@@ -260,7 +516,7 @@ def mux_video_with_audio_segments(
             print(f"🔊 [VideoMux] Preserving original video audio for segment {i+1} (volume: {current_video_volume:.2f})")
             try:
                 if normalize:
-                    original_audio_norm = _normalize_audio_clip(video.audio, target_rms=0.10)
+                    original_audio_norm = _normalize_audio_clip(video.audio, target_rms=video_target_rms)
                 else:
                     original_audio_norm = video.audio
                 original_audio_scaled = _scale_audio_clip(original_audio_norm, current_video_volume)
@@ -305,7 +561,7 @@ def mux_video_with_audio_segments(
                             padded_arr = np.concatenate([narration_arr, silence_arr], axis=0)
                             narration = AudioArrayClip(padded_arr, fps=fps).with_duration(video.duration)
                         
-                        narration_norm = _normalize_audio_clip(narration, target_rms=0.12) if normalize else narration
+                        narration_norm = _normalize_audio_clip(narration, target_rms=narration_target_rms) if normalize else narration
                         narration_scaled = _scale_audio_clip(narration_norm, float(narration_volume))
                         # Ensure narration starts at time 0 for proper mixing
                         narration_scaled = narration_scaled.with_start(0)
@@ -335,12 +591,30 @@ def mux_video_with_audio_segments(
         raise ValueError("No valid video segments created")
     
     print(f"🎬 [VideoMux] Concatenating {len(video_segments)} video segments")
-    
-    # Concatenate all video segments
+
+    # Compute per-segment timeline windows BEFORE concatenation (accounts for
+    # crossfade overlap). Used later to time burned-in subtitle captions.
+    segment_windows = _clip_windows(video_segments, transition_duration)
+
+    # Concatenate all video segments. Prefer a smooth crossfade transition; if
+    # anything about the transition fails, fall back to plain concatenation so a
+    # valid video is always produced (fail-safe).
     if len(video_segments) == 1:
         final_video = video_segments[0]
+        segment_windows = _clip_windows(video_segments, 0.0)
     else:
-        final_video = concatenate_videoclips(video_segments)
+        final_video = None
+        if transition_duration and transition_duration > 0:
+            try:
+                final_video = _apply_crossfade_transitions(video_segments, transition_duration)
+            except Exception as e:
+                # Belt-and-braces: even an unexpected error must not break the render.
+                print(f"⚠️ [VideoMux] Transition step raised, falling back to plain concat: {e}")
+                final_video = None
+        if final_video is None:
+            # No transition requested, or transition failed -> plain concat.
+            segment_windows = _clip_windows(video_segments, 0.0)
+            final_video = concatenate_videoclips(video_segments)
 
     # Add one full narration track after concatenation, if provided.
     if full_narration_path and not (isinstance(full_narration_path, str) and full_narration_path.startswith('dummy://')):
@@ -376,7 +650,7 @@ def mux_video_with_audio_segments(
                 padded_arr = np.concatenate([narration_arr, silence_arr], axis=0)
                 full_narration = AudioArrayClip(padded_arr, fps=fps).with_duration(final_video.duration)
 
-            narration_norm = _normalize_audio_clip(full_narration, target_rms=0.12) if normalize else full_narration
+            narration_norm = _normalize_audio_clip(full_narration, target_rms=narration_target_rms) if normalize else full_narration
             narration_scaled = _scale_audio_clip(narration_norm, float(narration_volume)).with_start(0)
 
             if final_video.audio:
@@ -436,7 +710,7 @@ def mux_video_with_audio_segments(
         # Normalize BGM to consistent loudness
         if normalize:
             print(f"🎚️ [VideoMux] Normalizing BGM audio")
-            bgm_norm = _normalize_audio_clip(bgm, target_rms=0.08)
+            bgm_norm = _normalize_audio_clip(bgm, target_rms=bgm_target_rms)
         else:
             bgm_norm = bgm
         # Scale to configured volume
@@ -470,14 +744,66 @@ def mux_video_with_audio_segments(
         ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
         output_path = os.path.join("videos", f"final_complete_{ts}.mp4")
     
+    # Burn in timed subtitle captions (fail-safe: never blocks the render).
+    subtitle_overlays = []
+    if subtitle_enable and subtitle_texts:
+        try:
+            from moviepy import CompositeVideoClip
+
+            overlays = _build_subtitle_clips(
+                subtitle_texts=list(subtitle_texts),
+                segment_windows=segment_windows,
+                video_size=final_video.size,
+                font=subtitle_font,
+                font_size=subtitle_font_size,
+            )
+            if overlays:
+                base_audio = final_video.audio
+                composited = CompositeVideoClip([final_video] + overlays)
+                # CompositeVideoClip drops audio unless re-attached explicitly.
+                if base_audio is not None:
+                    composited = composited.with_audio(base_audio)
+                final_video = composited
+                subtitle_overlays = overlays
+                print(f"📝 [VideoMux] Burned {len(overlays)} subtitle caption(s) onto video")
+        except Exception as e:
+            # Any failure -> keep the caption-free video (graceful degradation).
+            print(f"⚠️ [VideoMux] Subtitle overlay failed, rendering without captions: {e}")
+
+    # Broadly-compatible H.264 + AAC encoding. faststart moves the moov atom to
+    # the front so the file streams/plays before it's fully downloaded (web).
+    ffmpeg_params = ["-movflags", "+faststart", "-pix_fmt", "yuv420p"]
+    write_kwargs = dict(
+        codec="libx264",
+        audio_codec="aac",
+        audio_bitrate=output_audio_bitrate,
+        preset=output_preset,
+        ffmpeg_params=ffmpeg_params,
+    )
+    if output_fps:
+        write_kwargs["fps"] = int(output_fps)
+    if output_bitrate:
+        write_kwargs["bitrate"] = output_bitrate
+
     print(f"💾 [VideoMux] Writing final video: {output_path}")
-    final_video.write_videofile(output_path, codec="libx264", audio_codec="aac")
-    
+    try:
+        final_video.write_videofile(output_path, **write_kwargs)
+    except Exception as e:
+        # Fail-safe: retry with the minimal, previously-proven write call so we
+        # never regress the baseline (valid H.264 + AAC) due to an encoding knob.
+        print(f"⚠️ [VideoMux] Enhanced encode failed ({e}); retrying with baseline settings")
+        final_video.write_videofile(output_path, codec="libx264", audio_codec="aac")
+
     # Clean up (close AFTER writing to avoid NoneType readers)
     try:
         final_video.close()
     except Exception:
         pass
+    for clip in subtitle_overlays:
+        try:
+            clip.close()
+        except Exception:
+            pass
     for clip in opened_audios:
         try:
             clip.close()

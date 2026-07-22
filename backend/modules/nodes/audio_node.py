@@ -231,6 +231,11 @@ class VideoEditNode(ToolNode):
         self.bgm_volume = 0.90
         self.normalize = True
         self.fade_duration = 0.5
+        # V3 editor enhancements
+        self.transition_duration = 0.4  # crossfade between clips (None -> use fade_duration)
+        self.subtitle_enable = False    # burn narration text as bottom captions
+        self.subtitle_font = None       # optional explicit TrueType font path
+        self.subtitle_font_size = None  # None -> auto-derive from video height
         
     def configure(self, output_dir=None):
         if output_dir:
@@ -270,11 +275,18 @@ class VideoEditNode(ToolNode):
         if not videos:
             print("⚠️ [VideoEditNode] No videos found for editing")
             return {'final_video': None}
-        
+
+        # Collect per-segment subtitle text (only used when subtitle_enable is on).
+        # Fail-safe: any issue here just yields no captions, never blocks editing.
+        subtitle_texts = self._collect_subtitle_texts(inputs, len(videos)) if self.subtitle_enable else None
+
         print(f"✂️ [VideoEditNode] Processing {len(videos)} video segments")
         print(f"✂️ [VideoEditNode] Segmented voiceovers: {len(segmented_voiceover_paths)} segments")
         print(f"✂️ [VideoEditNode] Full voiceover: {voiceover_path}")
         print(f"✂️ [VideoEditNode] BGM: {bgm_path}")
+        if self.subtitle_enable:
+            n_caps = len([t for t in (subtitle_texts or []) if t and str(t).strip()])
+            print(f"📝 [VideoEditNode] Subtitles enabled: {n_caps} caption(s) collected")
         
         # Generate output path for the final concatenated video
         intended_path = os.path.join(self.output_dir, "final_complete_video.mp4")
@@ -311,6 +323,11 @@ class VideoEditNode(ToolNode):
                 bgm_volume=self.bgm_volume,
                 normalize=self.normalize,
                 fade_duration=self.fade_duration,
+                transition_duration=self.transition_duration,
+                subtitle_enable=self.subtitle_enable,
+                subtitle_texts=subtitle_texts,
+                subtitle_font=self.subtitle_font,
+                subtitle_font_size=self.subtitle_font_size,
             )
             
             # Save metadata
@@ -321,6 +338,11 @@ class VideoEditNode(ToolNode):
                 'bgm_volume': self.bgm_volume,
                 'normalize': self.normalize,
                 'fade_duration': self.fade_duration,
+                'transition_duration': self.transition_duration,
+                'subtitle_enable': self.subtitle_enable,
+                'subtitle_font': self.subtitle_font,
+                'subtitle_font_size': self.subtitle_font_size,
+                'subtitle_texts': subtitle_texts,
                 'bgm_path': bgm_path,
                 'voiceover_path': voiceover_path,
                 'segments_count': len(segmented_voiceover_paths),
@@ -342,6 +364,41 @@ class VideoEditNode(ToolNode):
         """Declare node output fields (field names in state)"""
         return ['final_video']
 
+    def _collect_subtitle_texts(self, inputs: dict, num_videos: int) -> list:
+        """Collect per-segment caption text aligned with the video segments.
+
+        Sources the narration text that the segmented monologue planner produced
+        (each segment carries ``segment_text``). Falls back to the single full
+        monologue text on segment 0 when no per-segment data exists. Always
+        returns a list of length ``num_videos`` (padded with empty strings), so a
+        missing caption simply shows nothing for that clip. This never raises —
+        subtitles are a best-effort enhancement.
+        """
+        texts = [""] * max(0, num_videos)
+        try:
+            segments = inputs.get('segments')
+            if not segments:
+                smono = inputs.get('segmented_monologue_design')
+                if isinstance(smono, dict):
+                    segments = smono.get('segments')
+            if segments and isinstance(segments, list):
+                for i, seg in enumerate(segments):
+                    if i >= num_videos:
+                        break
+                    if isinstance(seg, dict):
+                        txt = seg.get('segment_text') or seg.get('text') or seg.get('content') or ""
+                    else:
+                        txt = str(seg)
+                    texts[i] = str(txt).strip()
+            else:
+                # Fallback: use the single full monologue for the first segment.
+                full = (inputs.get('ad_monologue_text') or inputs.get('monologue_text') or "")
+                if full and num_videos > 0:
+                    texts[0] = str(full).strip()
+        except Exception as e:
+            print(f"⚠️ [VideoEditNode] Failed to collect subtitle texts: {e}")
+        return texts
+
     # ---- ToolNode interface ----
     def get_input_schema(self) -> dict:
         return {
@@ -350,7 +407,9 @@ class VideoEditNode(ToolNode):
             'segmented_voiceover_generation': {'type': 'dict', 'required': False, 'description': 'Segmented voiceover generation result (alternative to segmented_voiceover_paths)'},
             'voiceover_path': {'type': 'string', 'required': False, 'description': 'Single full-track voiceover path'},
             'bgm_path': {'type': 'string', 'required': False, 'description': 'Background music file path'},
-            'bgm_generation': {'type': 'dict', 'required': False, 'description': 'BGM generation result (alternative to bgm_path)'}
+            'bgm_generation': {'type': 'dict', 'required': False, 'description': 'BGM generation result (alternative to bgm_path)'},
+            'segments': {'type': 'list[dict]', 'required': False, 'description': 'Segmented monologue segments (each with segment_text); source for burned-in subtitles'},
+            'segmented_monologue_design': {'type': 'dict', 'required': False, 'description': 'Segmented monologue design (alternative subtitle text source)'}
         }
 
     def get_parameter_schema(self) -> dict:
@@ -360,7 +419,11 @@ class VideoEditNode(ToolNode):
             'narration_volume': {'type': 'float', 'default': 0.60, 'range': [0.0, 2.0], 'description': 'Narration audio volume'},
             'bgm_volume': {'type': 'float', 'default': 0.90, 'range': [0.0, 2.0], 'description': 'Background music volume'},
             'normalize': {'type': 'boolean', 'default': True, 'description': 'Normalize all audio tracks'},
-            'fade_duration': {'type': 'float', 'default': 0.5, 'range': [0.0, 5.0], 'description': 'Fade in/out duration (seconds)'}
+            'fade_duration': {'type': 'float', 'default': 0.5, 'range': [0.0, 5.0], 'description': 'BGM fade in/out duration (seconds)'},
+            'transition_duration': {'type': 'float', 'default': 0.4, 'range': [0.0, 2.0], 'description': 'Crossfade duration between clips (seconds); 0 disables transitions'},
+            'subtitle_enable': {'type': 'boolean', 'default': False, 'description': 'Burn narration text as bottom captions'},
+            'subtitle_font': {'type': 'string', 'default': None, 'description': 'Optional explicit TrueType font path for captions'},
+            'subtitle_font_size': {'type': 'integer', 'default': None, 'description': 'Caption font size (auto-derived from video height if unset)'}
         }
 
     def apply_parameters(self, params: dict):
@@ -382,6 +445,26 @@ class VideoEditNode(ToolNode):
         self.bgm_volume = float(params.get('bgm_volume', self.bgm_volume))
         self.normalize = bool(params.get('normalize', self.normalize))
         self.fade_duration = float(params.get('fade_duration', self.fade_duration))
+
+        # V3 editor enhancements
+        if 'transition_duration' in params and params['transition_duration'] is not None:
+            try:
+                self.transition_duration = float(params['transition_duration'])
+            except (TypeError, ValueError):
+                print(f"⚠️ [VideoEditNode] Invalid transition_duration: {params['transition_duration']}, ignoring")
+        self.subtitle_enable = bool(params.get('subtitle_enable', self.subtitle_enable))
+        if 'subtitle_font' in params:
+            sf = params['subtitle_font']
+            self.subtitle_font = str(sf) if sf else None
+        if 'subtitle_font_size' in params:
+            sfs = params['subtitle_font_size']
+            if sfs is None:
+                self.subtitle_font_size = None
+            else:
+                try:
+                    self.subtitle_font_size = int(sfs)
+                except (TypeError, ValueError):
+                    print(f"⚠️ [VideoEditNode] Invalid subtitle_font_size: {sfs}, ignoring")
 
 
 class SegmentedVoiceoverNode(GenModelNode):
