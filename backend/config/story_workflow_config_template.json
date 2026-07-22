@@ -32,6 +32,9 @@
       "fade_duration": 0.5
     }
   },
+  "critic": {
+    "max_regenerate": 2
+  },
   "global_settings": {
     "use_seed_for_reproducibility": false,
     "global_seed": null,

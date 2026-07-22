@@ -99,6 +99,9 @@
             "type": "string",
             "description": "An optional unique identifier representing your end-user. This helps OpenAI monitor and detect abuse."
           }
+        },
+        "input_key_map": {
+          "reference_image": "input_images"
         }
       },
       "google/nano-banana-pro": {
@@ -163,6 +166,9 @@
               "block_only_high"
             ]
           }
+        },
+        "input_key_map": {
+          "reference_image": "image_input"
         }
       },
       "bytedance/seedream-4.5": {
@@ -242,6 +248,9 @@
               4096
             ]
           }
+        },
+        "input_key_map": {
+          "reference_image": "image_input"
         }
       },
       "black-forest-labs/flux-2-max": {
@@ -400,6 +409,9 @@
             "type": "integer",
             "description": "Random seed. Set for reproducible generation."
           }
+        },
+        "input_key_map": {
+          "reference_image": "image"
         }
       }
     },
@@ -470,6 +482,10 @@
             "type": "integer",
             "description": "Random seed. Omit for random generations"
           }
+        },
+        "input_key_map": {
+          "first_frame": "image",
+          "last_frame": "last_frame"
         }
       },
       "google/veo-3.1-fast": {
@@ -533,6 +549,10 @@
             "type": "integer",
             "description": "Random seed. Omit for random generations"
           }
+        },
+        "input_key_map": {
+          "first_frame": "image",
+          "last_frame": "last_frame"
         }
       },
       "bytedance/seedance-2.0": {
@@ -786,6 +806,10 @@
               10
             ]
           }
+        },
+        "input_key_map": {
+          "first_frame": "start_image",
+          "last_frame": "end_image"
         }
       },
       "kwaivgi/kling-v2.6": {

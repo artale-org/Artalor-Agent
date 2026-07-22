@@ -75,6 +75,13 @@ STORY_WORDS_PER_SECOND_RATIO: Tuple[float, float] = (1.5, 2.2)
 #: ``max(3, ...)`` clamp). Kept here so both designers agree.
 MIN_SEGMENT_WORD_COUNT: int = 3
 
+#: Default number of *quality-critic regenerations* per stage (W2's quality
+#: loop). W2 reads this from ``workflow_config['critic']['max_regenerate']``
+#: (best-effort, falling back to 2); mirrored here so the code default and the
+#: config templates agree. Kept small so any loop terminates well within
+#: ``GRAPH_RECURSION_LIMIT``.
+CRITIC_MAX_REGENERATE: int = 2
+
 
 # ---------------------------------------------------------------------------
 # Optional JSON overrides
@@ -141,5 +148,6 @@ __all__ = [
     "AD_WORDS_PER_SECOND_RATIO",
     "STORY_WORDS_PER_SECOND_RATIO",
     "MIN_SEGMENT_WORD_COUNT",
+    "CRITIC_MAX_REGENERATE",
     "get",
 ]
