@@ -1,0 +1,26 @@
+{
+  "description": "VLM semantic-judge (Layer 2 critic) model configuration. Read by domain_components.critics.vlm_backend. Optional at runtime: the verified defaults below are baked into vlm_backend as a safety net, so a missing/broken file never disables judging.",
+  "version": "1.0",
+  "critic": {
+    "vlm": {
+      "model": "lucataco/qwen3-vl-8b-instruct",
+      "version": "39e893666996acf464cff75688ad49ac95ef54e9f1c688fbc677330acc478e11",
+      "fallback_model": "lucataco/qwen2-vl-7b-instruct",
+      "fallback_version": null,
+      "parameters": {
+        "temperature": 0,
+        "top_p": 0.9,
+        "max_new_tokens": 200,
+        "video_fps": 1,
+        "video_max_pixels": null
+      },
+      "notes": {
+        "media": "Input key `media` accepts a data URI OR a URL of an IMAGE or VIDEO file. Qwen3-VL natively samples video frames itself (see video_fps).",
+        "output": "The model returns a PLAIN STRING (free text). There is no structured-output mode; the instruction asks for a parseable `SCORE: <0-1>` line + reason + optional `CRITIQUE:` line, parsed robustly by regex.",
+        "fallback_model": "lucataco/qwen2-vl-7b-instruct (input media/prompt/max_new_tokens; string output). Used only if the primary judge is unreachable.",
+        "auth": "Replicate models -> account key REPLICATE_API_TOKEN (loadable from project-root .token).",
+        "kill_switch": "Set env ARTALOR_DISABLE_VLM_JUDGE=1 to hard-disable the VLM judge; every critic then degrades to a neutral pass with no network call (deterministic offline / emergency off-switch)."
+      }
+    }
+  }
+}
