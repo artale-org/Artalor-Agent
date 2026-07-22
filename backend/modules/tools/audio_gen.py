@@ -20,6 +20,8 @@ import replicate
 import requests
 from datetime import datetime
 import numpy as np
+from modules.infra import CircuitOpenError
+from modules.tools.reliability import run_replicate_prediction
 from moviepy import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, concatenate_audioclips
 from moviepy.audio.AudioClip import AudioArrayClip
 
@@ -54,9 +56,19 @@ def replicate_tts(
     model: str = "lucataco/xtts",
     output_dir: str = "audios",
     speed: float = None,
+    *,
+    max_retries=None,
+    should_abort=None,
     **kwargs,
 ) -> str:
-    """Generate TTS via Replicate model and return local file path."""
+    """Generate TTS via Replicate model and return local file path.
+
+    Bounded polling + retry/breaker via
+    :func:`modules.tools.reliability.run_replicate_prediction`; on timeout,
+    provider failure, cooperative abort, or an open circuit this raises
+    ``RuntimeError`` (matching the previous failure contract) so the caller can
+    degrade a single audio segment gracefully.
+    """
     inputs = {"text": text}
 
     # Prefer explicit voice_id when available; fall back to generic voice for other models.
@@ -86,12 +98,17 @@ def replicate_tts(
         if key in kwargs and kwargs[key] is not None:
             inputs[key] = kwargs[key]
 
-    prediction = replicate.predictions.create(model, input=inputs)
-    while prediction.status in ("starting", "processing"):
-        prediction = replicate.predictions.get(prediction.id)
-    if prediction.status != "succeeded":
-        raise RuntimeError(f"Replicate TTS failed: {prediction.status}")
-    url = prediction.output if isinstance(prediction.output, str) else prediction.output[0]
+    try:
+        output = run_replicate_prediction(
+            model, inputs, label="tts",
+            max_retries=max_retries, should_abort=should_abort,
+        )
+    except CircuitOpenError as e:
+        raise RuntimeError(f"Replicate TTS circuit open: {e}")
+    if output is None:
+        # Bounded poll timed out, provider failed, or cooperative abort.
+        raise RuntimeError("Replicate TTS failed: no output (timeout/failed/aborted)")
+    url = output if isinstance(output, str) else output[0]
     os.makedirs(output_dir, exist_ok=True)
     ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
     out_path = os.path.join(output_dir, f"tts_{ts}.mp3")
@@ -100,15 +117,23 @@ def replicate_tts(
         f.write(data)
     return out_path
 
-def replicate_bgm(prompt: str, duration_s: float = 20.0, model: str = "stability-ai/stable-audio-open-1.0", output_dir: str = "audios") -> str:
-    """Generate background music via Replicate model and return local file path."""
+def replicate_bgm(prompt: str, duration_s: float = 20.0, model: str = "stability-ai/stable-audio-open-1.0", output_dir: str = "audios", *, max_retries=None, should_abort=None) -> str:
+    """Generate background music via Replicate model and return local file path.
+
+    Uses bounded polling + retry/breaker; raises ``RuntimeError`` on
+    timeout/failure/abort/open-circuit so a single BGM segment degrades cleanly.
+    """
     inputs = { "prompt": prompt, "duration": int(duration_s + 0.99) }  # input for duration is int
-    prediction = replicate.predictions.create(model, input=inputs)
-    while prediction.status in ("starting", "processing"):
-        prediction = replicate.predictions.get(prediction.id)
-    if prediction.status != "succeeded":
-        raise RuntimeError(f"Replicate BGM failed: {prediction.status}")
-    url = prediction.output if isinstance(prediction.output, str) else prediction.output[0]
+    try:
+        output = run_replicate_prediction(
+            model, inputs, label="bgm",
+            max_retries=max_retries, should_abort=should_abort,
+        )
+    except CircuitOpenError as e:
+        raise RuntimeError(f"Replicate BGM circuit open: {e}")
+    if output is None:
+        raise RuntimeError("Replicate BGM failed: no output (timeout/failed/aborted)")
+    url = output if isinstance(output, str) else output[0]
     os.makedirs(output_dir, exist_ok=True)
     ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
     out_path = os.path.join(output_dir, f"bgm_{ts}.mp3")

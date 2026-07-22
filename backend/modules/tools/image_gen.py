@@ -17,6 +17,13 @@ import json
 import base64
 import replicate
 from modules.tools.utils import load_env, ProgressIndicator, filter_description
+from modules.infra import poll_until, PollTimeout, CircuitOpenError
+from modules.tools.reliability import (
+    detect_provider,
+    make_abort_check,
+    call_external,
+    run_replicate_prediction,
+)
 try:
     import fal_client
 except Exception:
@@ -110,7 +117,8 @@ def get_base64_data(file_path):
     return data
 
 
-def _kling_gen(prompt: str, ref_image_path=None, model='kling-v2') -> bytes:
+def _kling_gen(prompt: str, ref_image_path=None, model='kling-v2', *,
+               max_retries=None, should_abort=None) -> bytes:
     from modules.tools.kling_get_api_key import get_kling_image_api_key
     api_key = get_kling_image_api_key()
 
@@ -156,56 +164,77 @@ def _kling_gen(prompt: str, ref_image_path=None, model='kling-v2') -> bytes:
         'Content-Type': 'application/json',
     }
 
-    response = requests.request("POST", url, headers=headers, data=payload)
-    print(response.text)
-    if 'data' in response.json():
-        task_id = response.json()['data']['task_id']
-        print("request succ, task id:" + task_id)
-    else:
-        print('request failed', response.text)
+    # Create the generation task with retry + concurrency + breaker.
+    def _create():
+        resp = requests.request("POST", url, headers=headers, data=payload)
+        print(resp.text)
+        resp_json = resp.json()
+        if 'data' not in resp_json or not resp_json['data'].get('task_id'):
+            raise ConnectionError(f"Kling create failed: {resp.text}")
+        return resp_json['data']['task_id']
+
+    try:
+        task_id = call_external('kling', _create, max_retries=max_retries)
+    except CircuitOpenError as e:
+        print(f"⚠️  [image_gen] Kling circuit open: {e}")
         return
+    except Exception as e:
+        print(f"❌ [image_gen] Kling create request failed: {e}")
+        return
+    print("request succ, task id:" + task_id)
 
     # ------ query ------
-    url = f"https://api.klingai.com/v1/images/generations/{task_id}"
-
-    headers = {
+    query_url = f"https://api.klingai.com/v1/images/generations/{task_id}"
+    query_headers = {
         'Authorization': 'Bearer ' + api_key,
         'Content-Type': 'application/json'
     }
 
-    cnt = 0
-    while True:
-        response = requests.request("GET", url, headers=headers)
-        # print(response.text)
-        response_json = response.json()
-        status = response_json['message']
-        if response_json['data']['task_status'] == 'succeed':
-            print("\r[image_gen]succ...")
-            results = {d['index']: d['url'] for d in response_json['data']['task_result']['images']}
-            results = sorted(results.items(), key=lambda x: x[0])
-            # return [r[1] for r in results]
-            return [r[1] for r in results][0]  # single as default
-        elif response_json['data']['task_status'] == 'failed':
-            print(f"\r[image_gen]failed... {response_json['data']['task_status_msg']}")
-            return
-        else:
-            cnt = cnt % 3 + 1
-            td = time.time() - response_json['data']['created_at'] / 1000
-            cost_time = ''
-            if td > 3600:
-                cost_time += f'{int(td // 3600):2d}h'
-                td %= 3600
-            if td > 60:
-                cost_time += f'{int(td // 60):2d}m'
-                td %= 60
-            cost_time += f'{int(td):2d}s'
-            print(f"\r[image_gen] {response_json['data']['task_id']} "
-                  f"{cost_time}"
-                  f" waiting" + '.' * cnt, end='')
-            time.sleep(0.5)
+    abort_check = make_abort_check(should_abort=should_abort)
+    pi = ProgressIndicator(f'[image_gen] kling:{task_id}')
+
+    def _poll():
+        resp = requests.request("GET", query_url, headers=query_headers)
+        return resp.json()
+
+    def _status(rj):
+        return rj.get('data', {}).get('task_status')
+
+    def _done(rj):
+        st = _status(rj)
+        if st not in ('succeed', 'failed'):
+            pi.next_print(f"status:{st}")
+        return st == 'succeed'
+
+    def _failed(rj):
+        return _status(rj) == 'failed'
+
+    try:
+        response_json = poll_until(
+            _poll,
+            _done,
+            is_failed=_failed,
+            should_abort=abort_check,
+            status_of=_status,
+            max_wait=None,
+            interval=0.5,
+        )
+    except PollTimeout as e:
+        print(f"\n⏱️  [image_gen] Kling polling timed out: {e}")
+        return
+    except RuntimeError as e:
+        # Provider failure or cooperative abort
+        print(f"\n❌ [image_gen] Kling generation aborted/failed: {e}")
+        return
+
+    print("\r[image_gen]succ...")
+    results = {d['index']: d['url'] for d in response_json['data']['task_result']['images']}
+    results = sorted(results.items(), key=lambda x: x[0])
+    return [r[1] for r in results][0]  # single as default
 
 
-def _replicate_gen(prompt: str, model="black-forest-labs/flux-1.1-pro", ref_image_path=None, **kwargs) -> str:
+def _replicate_gen(prompt: str, model="black-forest-labs/flux-1.1-pro", ref_image_path=None, *,
+                   max_retries=None, should_abort=None, **kwargs) -> str:
     # Enhance prompt when using reference images
     enhanced_prompt = prompt
     if ref_image_path is not None and len(ref_image_path) > 0:
@@ -303,38 +332,17 @@ def _replicate_gen(prompt: str, model="black-forest-labs/flux-1.1-pro", ref_imag
             if isinstance(val, (str, list)):
                  inputs.pop(generic, None)
 
-    prediction = replicate.predictions.create(
-        model,
-        input=inputs,
-    )
-
-    t = time.time()
-    pi = ProgressIndicator(f'[image_gen] id:{prediction.id}')
-    while True:
-        time.sleep(0.5)
-        cost_time = time.time() - t
-        pi.next_print(f'cost_time:{cost_time:.1f}s status:{prediction.status}')
-        if prediction.status == 'succeeded':
-            print()
-            return prediction.output
-        elif prediction.status in ('starting', 'processing'):
-            prediction = replicate.predictions.get(prediction.id)
-        elif prediction.status == 'failed':
-            print()
-            error_msg = getattr(prediction, 'error', None) or 'Unknown error'
-            print(f"❌ [replicate_gen] Prediction failed: {error_msg}")
-            # Try to get more details from logs if available
-            if hasattr(prediction, 'logs') and prediction.logs:
-                print(f"📋 [replicate_gen] Logs: {prediction.logs[-500:]}")  # Last 500 chars
-            return None
-        elif prediction.status == 'canceled':
-            print()
-            print(f"⚠️  [replicate_gen] Prediction was canceled")
-            return None
-        else:
-            print()
-            print(f"⚠️  [replicate_gen] Unexpected status: {prediction.status}")
-            return None
+    try:
+        return run_replicate_prediction(
+            model,
+            inputs,
+            label='image_gen',
+            max_retries=max_retries,
+            should_abort=should_abort,
+        )
+    except CircuitOpenError as e:
+        print(f"⚠️  [replicate_gen] Circuit open for replicate: {e}")
+        return None
 
 
 def _fal_extract_first_url(result) -> str:
@@ -429,16 +437,24 @@ def generate_image(prompt: str, model='kling-v2', file_path=None, ref_image_path
     print(f"🎨 [generate_image] Starting image generation with model: {model}")
     print(f"🎨 [generate_image] Prompt: {prompt[:100]}...")
     
+    # Reliability controls (optional, backward compatible). ``max_retries``
+    # threads the config's global_settings.max_retries; ``should_abort`` is a
+    # cooperative-stop predicate. Popped so they never leak into model inputs.
+    max_retries = kwargs.pop('max_retries', None)
+    should_abort = kwargs.pop('should_abort', None)
+
     os.makedirs(os.path.dirname(file_path), exist_ok=True)
     try:
         if model.startswith('dall-e') or model.startswith('gpt'):
             url = _gpt_gen(prompt, model, ref_image_path)
         elif model.startswith('kling'):
-            url = _kling_gen(prompt, ref_image_path, model)
+            url = _kling_gen(prompt, ref_image_path, model,
+                             max_retries=max_retries, should_abort=should_abort)
         elif model.startswith('fal-ai/'):
             url = _fal_gen(prompt=prompt, model=model, ref_image_path=ref_image_path, **kwargs)
         else:
-            url = _replicate_gen(prompt=prompt, model=model, ref_image_path=ref_image_path, **kwargs)
+            url = _replicate_gen(prompt=prompt, model=model, ref_image_path=ref_image_path,
+                                 max_retries=max_retries, should_abort=should_abort, **kwargs)
 
         if url is not None:
             # Handle case where URL is a list (some models return list of URLs)
