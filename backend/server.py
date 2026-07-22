@@ -57,6 +57,113 @@ if not os.path.exists(UPLOAD_FOLDER):
 # Format: {task_id: {'thread': thread_obj, 'stop_event': threading.Event(), 'status': 'running'|'stopped'}}
 running_workflows = {}
 
+# W1: ``running_workflows`` is mutated from BOTH Flask request threads (start /
+# stop / rerun / continue endpoints) and background worker threads (the
+# ``run_workflow_thread`` closures). Without synchronisation a stop-vs-complete
+# race can clobber the status field. This RLock guards every read/write; use the
+# helpers below rather than touching the dict directly. RLock (not Lock) so a
+# helper may call another helper while holding it.
+running_workflows_lock = threading.RLock()
+
+# W1: The in-process (thread) rerun/continue paths cannot pass API keys as
+# function args (run_workflow's signature is owned elsewhere and only accepts
+# task_path/rerun), so keys must be visible via os.environ for the generation
+# tools. Mutating global os.environ from concurrent worker threads races. We
+# therefore SERIALISE any keyed thread-based run under this lock so only one
+# such workflow mutates+restores the process environment at a time. New tasks
+# use a subprocess with an isolated env (see /generate-ad, /generate-story) and
+# are unaffected. This is the documented residual constraint for the thread
+# path; fully removing it would require changing run_workflow's signature
+# (out of W1's file-ownership scope).
+workflow_env_lock = threading.Lock()
+
+
+def register_workflow(task_id: str, info: dict) -> None:
+    """Thread-safely register/replace the tracking entry for ``task_id``."""
+    with running_workflows_lock:
+        running_workflows[task_id] = info
+
+
+def get_workflow(task_id: str) -> dict:
+    """Thread-safely fetch (a shallow copy of) the tracking entry, or ``{}``."""
+    with running_workflows_lock:
+        info = running_workflows.get(task_id)
+        return dict(info) if info else {}
+
+
+def get_workflow_field(task_id: str, field: str, default=None):
+    """Thread-safely read a single field from a workflow's tracking entry."""
+    with running_workflows_lock:
+        info = running_workflows.get(task_id)
+        return info.get(field, default) if info else default
+
+
+def set_workflow_status(task_id: str, status: str, *, only_if_not: str = None) -> bool:
+    """Thread-safely set a workflow's status.
+
+    Parameters
+    ----------
+    status:
+        New status value.
+    only_if_not:
+        If given, the update is skipped when the current status already equals
+        this value (used so a completing worker never overwrites a ``stopped``
+        status set concurrently by ``/api/stop``).
+
+    Returns
+    -------
+    ``True`` if the status was updated, ``False`` otherwise.
+    """
+    with running_workflows_lock:
+        info = running_workflows.get(task_id)
+        if not info:
+            return False
+        if only_if_not is not None and info.get('status') == only_if_not:
+            return False
+        info['status'] = status
+        return True
+
+
+def is_workflow_running(task_id: str) -> bool:
+    """Thread-safely report whether ``task_id`` is currently marked running."""
+    with running_workflows_lock:
+        info = running_workflows.get(task_id)
+        return bool(info) and info.get('status') == 'running'
+
+
+def _resolve_config_max_retries(*config_paths) -> "int | None":
+    """Read ``global_settings.max_retries`` from the first readable config file.
+
+    Makes the previously-dead ``max_retries`` config real by surfacing it so it
+    can be exported to the workflow subprocess (see :func:`_export_reliability_env`).
+    Returns ``None`` when unset/unreadable (tools then fall back to 3 attempts).
+    """
+    for path in config_paths:
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            with open(path, 'r') as f:
+                cfg = json.load(f)
+            mr = cfg.get('global_settings', {}).get('max_retries')
+            if mr is not None:
+                return int(mr)
+        except Exception:
+            continue
+    return None
+
+
+def _export_reliability_env(env: dict, task_path: str, *config_paths) -> None:
+    """Populate ``env`` with W1 reliability signals for a workflow subprocess.
+
+    Sets ``ARTALOR_STOP_MARKER`` (cooperative stop) and, when available,
+    ``ARTALOR_MAX_RETRIES`` (from config ``global_settings.max_retries``) so the
+    generation tools pick both up without touching the workflow graph code.
+    """
+    env['ARTALOR_STOP_MARKER'] = os.path.join(task_path, '__stop_requested__')
+    max_retries = _resolve_config_max_retries(*config_paths)
+    if max_retries is not None:
+        env['ARTALOR_MAX_RETRIES'] = str(max_retries)
+
 def is_task_complete(task_path):
     """Check if a task is complete by checking for final_complete video in final_videos folder"""
     # Check for completion marker file (legacy)
@@ -540,15 +647,23 @@ def generate_ad():
                 env['REPLICATE_API_TOKEN'] = user_replicate_api_token
                 print(f"🔑 Using user-provided Replicate API token")
 
+            # W1: export cooperative-stop marker + config max_retries so the
+            # subprocess's generation tools poll with a deadline, abort on stop,
+            # and honour global_settings.max_retries.
+            _ad_template = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                'config', 'ad_workflow_config_template.json')
+            _export_reliability_env(env, task_path, config_path, _ad_template)
+
             with open(log_file_path, 'w') as log_file:
                 proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, env=env)
 
             # Track this workflow for status monitoring
-            running_workflows[task_id] = {
+            register_workflow(task_id, {
                 'process': proc,
                 'stop_event': threading.Event(),
                 'status': 'running'
-            }
+            })
 
             return jsonify({'message': 'Ad creation started successfully', 'task_id': task_id, 'status': 'running'})
         except Exception as e:
@@ -732,15 +847,21 @@ def generate_story():
             env['REPLICATE_API_TOKEN'] = user_replicate_api_token
             print(f"🔑 Using user-provided Replicate API token")
 
+        # W1: cooperative-stop marker + config max_retries for the subprocess.
+        _story_template = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            'config', 'story_workflow_config_template.json')
+        _export_reliability_env(env, task_path, config_path, _story_template)
+
         with open(log_file_path, 'w') as log_file:
             proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, env=env)
 
         # Track this workflow for status monitoring
-        running_workflows[task_id] = {
+        register_workflow(task_id, {
             'process': proc,
             'stop_event': threading.Event(),
             'status': 'running'
-        }
+        })
 
         return jsonify({'message': 'Story video creation started successfully', 'task_id': task_id, 'status': 'running'})
     except Exception as e:
@@ -1910,7 +2031,7 @@ def rerun_workflow(task_id):
             return jsonify({'error': 'Task not found'}), 404
         
         # Check if workflow is already running
-        if task_id in running_workflows and running_workflows[task_id]['status'] == 'running':
+        if is_workflow_running(task_id):
             return jsonify({'error': 'Workflow is already running for this task'}), 400
         
         # Detect workflow type and import the correct module
@@ -1944,68 +2065,76 @@ def rerun_workflow(task_id):
         
         # Create stop event for this workflow
         stop_event = threading.Event()
-        
+        stop_marker = os.path.join(task_path, '__stop_requested__')
+
         # Run workflow in a separate thread
         def run_workflow_thread():
-            try:
-                # Apply user API keys to environment
+            # W1: serialise env mutation across concurrent thread-based runs so
+            # per-task API keys + the stop marker cannot race between tasks.
+            with workflow_env_lock:
                 original_env = {}
-                for key, env_var in [('openai_api_key', 'OPENAI_API_KEY'), 
-                                      ('replicate_api_token', 'REPLICATE_API_TOKEN')]:
-                    if key in user_api_keys and user_api_keys[key]:
-                        original_env[env_var] = os.environ.get(env_var)
-                        os.environ[env_var] = user_api_keys[key]
-                        print(f"🔑 Using user-provided {env_var}")
-                
-                # Check for stop signal before starting
-                stop_marker = os.path.join(task_path, '__stop_requested__')
-                if os.path.exists(stop_marker):
-                    os.remove(stop_marker)
-                
-                # Run workflow in rerun mode (incremental execution based on dirty flags)
-                final_state = run_workflow(
-                    task_path=task_path,
-                    rerun=True  # Key: enables incremental execution
-                )
-                
-                # Mark as completed if not stopped
-                if task_id in running_workflows:
-                    if running_workflows[task_id]['status'] != 'stopped':
-                        running_workflows[task_id]['status'] = 'completed'
-                
-                print(f"✅ Workflow re-execution completed successfully")
-                
-            except KeyboardInterrupt:
-                # Graceful stop
-                print(f"🛑 Workflow interrupted gracefully")
-                if task_id in running_workflows:
-                    running_workflows[task_id]['status'] = 'stopped'
-                    
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                print(f"❌ Workflow re-execution failed: {str(e)}")
-                
-                if task_id in running_workflows:
-                    running_workflows[task_id]['status'] = 'error'
-            finally:
-                # Restore original environment variables
-                for env_var, original_value in original_env.items():
-                    if original_value is None:
-                        os.environ.pop(env_var, None)
-                    else:
-                        os.environ[env_var] = original_value
-        
+                try:
+                    # Scope user API keys to this run (restored in finally).
+                    for key, env_var in [('openai_api_key', 'OPENAI_API_KEY'),
+                                          ('replicate_api_token', 'REPLICATE_API_TOKEN')]:
+                        if key in user_api_keys and user_api_keys[key]:
+                            original_env[env_var] = os.environ.get(env_var)
+                            os.environ[env_var] = user_api_keys[key]
+                            print(f"🔑 Using user-provided {env_var}")
+
+                    # Point generation tools at this task's cooperative-stop
+                    # marker so poll_until(should_abort=...) can abort in-flight.
+                    original_env['ARTALOR_STOP_MARKER'] = os.environ.get('ARTALOR_STOP_MARKER')
+                    os.environ['ARTALOR_STOP_MARKER'] = stop_marker
+
+                    # Honour config global_settings.max_retries for retries.
+                    _task_cfg = os.path.join(task_path, 'workflow_config.json')
+                    _mr = _resolve_config_max_retries(_task_cfg)
+                    original_env['ARTALOR_MAX_RETRIES'] = os.environ.get('ARTALOR_MAX_RETRIES')
+                    if _mr is not None:
+                        os.environ['ARTALOR_MAX_RETRIES'] = str(_mr)
+
+                    # Clear any stale stop signal before starting.
+                    if os.path.exists(stop_marker):
+                        os.remove(stop_marker)
+
+                    # Run workflow in rerun mode (incremental execution).
+                    final_state = run_workflow(
+                        task_path=task_path,
+                        rerun=True  # Key: enables incremental execution
+                    )
+
+                    # Mark completed unless a concurrent stop won the race.
+                    set_workflow_status(task_id, 'completed', only_if_not='stopped')
+                    print(f"✅ Workflow re-execution completed successfully")
+
+                except KeyboardInterrupt:
+                    print(f"🛑 Workflow interrupted gracefully")
+                    set_workflow_status(task_id, 'stopped')
+
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"❌ Workflow re-execution failed: {str(e)}")
+                    set_workflow_status(task_id, 'error', only_if_not='stopped')
+                finally:
+                    # Restore original environment variables.
+                    for env_var, original_value in original_env.items():
+                        if original_value is None:
+                            os.environ.pop(env_var, None)
+                        else:
+                            os.environ[env_var] = original_value
+
         # Start workflow thread
         workflow_thread = threading.Thread(target=run_workflow_thread, daemon=True)
         workflow_thread.start()
-        
+
         # Track this workflow
-        running_workflows[task_id] = {
+        register_workflow(task_id, {
             'thread': workflow_thread,
             'stop_event': stop_event,
             'status': 'running'
-        }
+        })
         
         return jsonify({
             'message': 'Workflow re-execution started',
@@ -2030,24 +2159,26 @@ def stop_workflow(task_id):
         if not os.path.exists(task_path):
             return jsonify({'error': 'Task not found'}), 404
         
-        # Check if workflow is running
-        if task_id not in running_workflows:
+        # Check if workflow is running (thread-safe snapshot).
+        workflow_info = get_workflow(task_id)
+        if not workflow_info:
             return jsonify({'error': 'No running workflow found for this task'}), 400
-        
-        workflow_info = running_workflows[task_id]
-        
-        # Set stop event
-        workflow_info['stop_event'].set()
-        
+
+        # Set stop event (cooperative stop for the in-process thread path).
+        if workflow_info.get('stop_event') is not None:
+            workflow_info['stop_event'].set()
+
         print(f"🛑 Stop requested for workflow: {task_id}")
         print(f"   Task path: {task_path}")
-        
-        # Create a stop marker file for the workflow to check
+
+        # Create the stop marker file BEFORE flipping status. Generation tools
+        # (via poll_until(should_abort=...)) and the subprocess both watch this
+        # file, so writing it is what actually aborts an in-flight generation.
         stop_marker = os.path.join(task_path, '__stop_requested__')
         with open(stop_marker, 'w') as f:
             f.write(str(datetime.now(UTC)))
-        
-        # Attempt to signal running process if present
+
+        # Attempt to signal running process if present (subprocess path).
         proc = workflow_info.get('process')
         if proc and proc.poll() is None:
             try:
@@ -2057,10 +2188,10 @@ def stop_workflow(task_id):
                     proc.terminate()
                 except Exception:
                     pass
-        
-        # Mark as stopped immediately (don't wait for thread)
-        # The checkpoint system will save state automatically
-        workflow_info['status'] = 'stopped'
+
+        # Mark as stopped immediately (thread-safe; don't wait for thread).
+        # The checkpoint system will save state automatically.
+        set_workflow_status(task_id, 'stopped')
         
         print(f"✅ Workflow stop signal sent")
         print(f"   Note: LangGraph will checkpoint at next node boundary")
@@ -2095,7 +2226,7 @@ def continue_workflow(task_id):
             return jsonify({'error': 'No checkpoint found to continue from'}), 400
         
         # Check if workflow is already running
-        if task_id in running_workflows and running_workflows[task_id]['status'] == 'running':
+        if is_workflow_running(task_id):
             return jsonify({'error': 'Workflow is already running for this task'}), 400
         
         # Remove stop marker if it exists
@@ -2134,68 +2265,76 @@ def continue_workflow(task_id):
         
         # Create stop event for this workflow
         stop_event = threading.Event()
-        
+        stop_marker = os.path.join(task_path, '__stop_requested__')
+
         # Run workflow in a separate thread
         def run_workflow_thread():
-            try:
-                # Apply user API keys to environment
+            # W1: serialise env mutation across concurrent thread-based runs so
+            # per-task API keys + the stop marker cannot race between tasks.
+            with workflow_env_lock:
                 original_env = {}
-                for key, env_var in [('openai_api_key', 'OPENAI_API_KEY'), 
-                                      ('replicate_api_token', 'REPLICATE_API_TOKEN')]:
-                    if key in user_api_keys and user_api_keys[key]:
-                        original_env[env_var] = os.environ.get(env_var)
-                        os.environ[env_var] = user_api_keys[key]
-                        print(f"🔑 Using user-provided {env_var}")
-                
-                # Check for stop signal before starting
-                stop_marker = os.path.join(task_path, '__stop_requested__')
-                if os.path.exists(stop_marker):
-                    os.remove(stop_marker)
-                
-                # Run workflow - it will automatically resume from checkpoint
-                final_state = run_workflow(
-                    task_path=task_path,
-                    rerun=True  # Use rerun mode to continue from checkpoint
-                )
-                
-                # Mark as completed if not stopped
-                if task_id in running_workflows:
-                    if running_workflows[task_id]['status'] != 'stopped':
-                        running_workflows[task_id]['status'] = 'completed'
-                    
-                print(f"✅ Workflow continued and completed successfully")
-                
-            except KeyboardInterrupt:
-                # Graceful stop
-                print(f"🛑 Workflow interrupted gracefully")
-                if task_id in running_workflows:
-                    running_workflows[task_id]['status'] = 'stopped'
-                    
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                print(f"❌ Workflow continuation failed: {str(e)}")
-                
-                if task_id in running_workflows:
-                    running_workflows[task_id]['status'] = 'error'
-            finally:
-                # Restore original environment variables
-                for env_var, original_value in original_env.items():
-                    if original_value is None:
-                        os.environ.pop(env_var, None)
-                    else:
-                        os.environ[env_var] = original_value
-        
+                try:
+                    # Scope user API keys to this run (restored in finally).
+                    for key, env_var in [('openai_api_key', 'OPENAI_API_KEY'),
+                                          ('replicate_api_token', 'REPLICATE_API_TOKEN')]:
+                        if key in user_api_keys and user_api_keys[key]:
+                            original_env[env_var] = os.environ.get(env_var)
+                            os.environ[env_var] = user_api_keys[key]
+                            print(f"🔑 Using user-provided {env_var}")
+
+                    # Point generation tools at this task's cooperative-stop
+                    # marker so poll_until(should_abort=...) can abort in-flight.
+                    original_env['ARTALOR_STOP_MARKER'] = os.environ.get('ARTALOR_STOP_MARKER')
+                    os.environ['ARTALOR_STOP_MARKER'] = stop_marker
+
+                    # Honour config global_settings.max_retries for retries.
+                    _task_cfg = os.path.join(task_path, 'workflow_config.json')
+                    _mr = _resolve_config_max_retries(_task_cfg)
+                    original_env['ARTALOR_MAX_RETRIES'] = os.environ.get('ARTALOR_MAX_RETRIES')
+                    if _mr is not None:
+                        os.environ['ARTALOR_MAX_RETRIES'] = str(_mr)
+
+                    # Clear any stale stop signal before starting.
+                    if os.path.exists(stop_marker):
+                        os.remove(stop_marker)
+
+                    # Run workflow - it will automatically resume from checkpoint.
+                    final_state = run_workflow(
+                        task_path=task_path,
+                        rerun=True  # Use rerun mode to continue from checkpoint
+                    )
+
+                    # Mark completed unless a concurrent stop won the race.
+                    set_workflow_status(task_id, 'completed', only_if_not='stopped')
+                    print(f"✅ Workflow continued and completed successfully")
+
+                except KeyboardInterrupt:
+                    print(f"🛑 Workflow interrupted gracefully")
+                    set_workflow_status(task_id, 'stopped')
+
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"❌ Workflow continuation failed: {str(e)}")
+                    set_workflow_status(task_id, 'error', only_if_not='stopped')
+                finally:
+                    # Restore original environment variables.
+                    for env_var, original_value in original_env.items():
+                        if original_value is None:
+                            os.environ.pop(env_var, None)
+                        else:
+                            os.environ[env_var] = original_value
+
         # Start workflow thread
         workflow_thread = threading.Thread(target=run_workflow_thread, daemon=True)
         workflow_thread.start()
-        
+
         # Track this workflow
-        running_workflows[task_id] = {
+        register_workflow(task_id, {
             'thread': workflow_thread,
             'stop_event': stop_event,
             'status': 'running'
-        }
+        })
         
         return jsonify({
             'message': 'Workflow continuation started',
@@ -2246,29 +2385,32 @@ def get_workflow_status(task_id):
         has_checkpoint = os.path.exists(checkpoint_file_root) or os.path.exists(checkpoint_file_alt)
         
         # Refresh running status from tracked process if available
-        if task_id in running_workflows:
-            info = running_workflows[task_id]
-            proc = info.get('process')
-            if proc is not None:
-                if proc.poll() is None:
-                    info['status'] = 'running'
-                else:
-                    if info.get('status') == 'running':
-                        info['status'] = 'completed'
-        
+        # (thread-safe: mutate the live entry while holding the lock).
+        with running_workflows_lock:
+            info = running_workflows.get(task_id)
+            if info is not None:
+                proc = info.get('process')
+                if proc is not None:
+                    if proc.poll() is None:
+                        info['status'] = 'running'
+                    else:
+                        if info.get('status') == 'running':
+                            info['status'] = 'completed'
+            current_status = info.get('status', 'idle') if info else 'idle'
+
         # Check if workflow is running
-        is_running = task_id in running_workflows and running_workflows[task_id]['status'] == 'running'
-        
+        is_running = current_status == 'running'
+
         # Determine button states
         can_continue = has_checkpoint and not is_running
         can_stop = is_running
-        
+
         return jsonify({
             'running': is_running,
             'has_checkpoint': has_checkpoint,
             'can_continue': can_continue,
             'can_stop': can_stop,
-            'status': running_workflows.get(task_id, {}).get('status', 'idle')
+            'status': current_status
         })
         
     except Exception as e:
