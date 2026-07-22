@@ -60,6 +60,10 @@ See LICENSE.md for full terms.
                      indeterminate marquee + "Processing..." text. -->
                 <div class="progress-monitor" id="progress-monitor" aria-label="Workflow progress monitor"></div>
 
+                <!-- Agentic quality summary (per-project critic roll-up). Populated
+                     by results.js from each asset's `critic` sidecar metadata. -->
+                <div class="quality-summary-host" id="quality-summary-host" style="display: none;"></div>
+
                 <!-- Legacy status bar kept as a lightweight fallback surface for
                      stopped/idle notices from the one-shot workflow-status read. -->
                 <div class="workflow-status-bar" id="workflow-status-bar" style="display: none;" role="status" aria-live="polite">

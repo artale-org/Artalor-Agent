@@ -27,6 +27,9 @@ import { subscribeProgress } from './events.js';
 import { ProgressMonitor } from './progress.js';
 import { trapFocus, prefersReducedMotion } from './a11y.js';
 import { getApiKeys } from './config.js';
+// Side-effect import: exposes window.ArtalorCritic (quality-score renderer)
+// for the classic-script results.js. Keep after escape.js is available.
+import './critic.js';
 
 let controller = null;
 let monitor = null;

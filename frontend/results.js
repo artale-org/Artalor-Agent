@@ -45,6 +45,90 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     
+    // ------------------------------------------------------------------
+    // Agentic quality (critic) surfacing helpers.
+    // The pipeline writes a `critic` block into each asset's {asset}.json
+    // sidecar (quality_gate.QualityDecision). We read it via the same
+    // /projects/<path>.json fetch results.js already uses for prompts, and
+    // render it with the shared, XSS-safe window.ArtalorCritic renderer
+    // (js/critic.js). Everything degrades gracefully when critic data is
+    // absent (older projects, uploads, degraded critics).
+    // ------------------------------------------------------------------
+
+    // Cache: relative asset path -> critic block (or null once resolved) so we
+    // don't refetch sidecars for badges we've already seen.
+    const _criticCache = new Map();
+
+    // Append the critic quality panel into the asset details view for the
+    // currently loaded asset config. No-op when the renderer or data is absent.
+    function appendCriticPanel(config) {
+        try {
+            if (!window.ArtalorCritic || !textPreviewContent) return;
+            const critic = window.ArtalorCritic.extractCritic(config);
+            const html = window.ArtalorCritic.buildCriticPanelHtml(critic);
+            if (html) textPreviewContent.insertAdjacentHTML('beforeend', html);
+        } catch (e) {
+            console.warn('appendCriticPanel failed (non-fatal):', e);
+        }
+    }
+
+    // Fetch + cache the critic block for a relative asset path (best-effort).
+    async function fetchCriticForAsset(relPath) {
+        if (!relPath) return null;
+        if (_criticCache.has(relPath)) return _criticCache.get(relPath);
+        const jsonPath = relPath.replace(/\.[^/.]+$/, '.json');
+        let critic = null;
+        try {
+            const res = await fetch(`../projects/${jsonPath}`, { cache: 'force-cache' });
+            if (res.ok) {
+                const cfg = await res.json();
+                critic = (window.ArtalorCritic)
+                    ? window.ArtalorCritic.extractCritic(cfg)
+                    : (cfg && cfg.critic) || null;
+            }
+        } catch (_e) { /* ignore — asset may have no sidecar */ }
+        _criticCache.set(relPath, critic);
+        return critic;
+    }
+
+    // Attach a small quality badge to an asset thumbnail (async, non-blocking).
+    function decorateAssetBadge(item, relPath) {
+        if (!item || !window.ArtalorCritic) return;
+        fetchCriticForAsset(relPath).then((critic) => {
+            if (!critic) return;
+            // Guard against double-decoration on re-render.
+            if (item.querySelector('.critic-badge')) return;
+            const badge = window.ArtalorCritic.buildAssetBadge(critic);
+            if (badge) item.appendChild(badge);
+        }).catch(() => {});
+    }
+
+    // Build + render the project-level quality summary into the assets panel.
+    async function renderQualitySummary(resultsData) {
+        const host = document.getElementById('quality-summary-host');
+        if (!host || !window.ArtalorCritic) return;
+        try {
+            const structure = (resultsData && resultsData.structure) || {};
+            const paths = [];
+            for (const key of Object.keys(structure)) {
+                if (key === 'upload' || key === 'character_reference') continue;
+                for (const f of structure[key]) {
+                    if (f && f.path && !f.is_placeholder &&
+                        (f.type === 'img' || f.type === 'video')) {
+                        paths.push(f.path);
+                    }
+                }
+            }
+            const critics = await Promise.all(paths.map(fetchCriticForAsset));
+            const summary = window.ArtalorCritic.summarizeCritics(critics);
+            const html = window.ArtalorCritic.buildSummaryHtml(summary);
+            host.innerHTML = html;
+            host.style.display = html ? 'block' : 'none';
+        } catch (e) {
+            console.warn('renderQualitySummary failed (non-fatal):', e);
+        }
+    }
+
     // Track currently selected version in the grid
     let selectedVersionPath = null;
     
@@ -287,6 +371,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function refreshAssetsOnce() {
         try {
+            // Critic verdicts may change on regeneration/rerun; drop the cache so
+            // badges + the quality summary reflect the freshest sidecars.
+            _criticCache.clear();
             const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}`, { cache: 'no-store' });
             const resultsData = await resultsRes.json();
             updateAssets(resultsData);
@@ -382,6 +469,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // - If curr_version is null/empty: show a pending placeholder
     function updateAssets(data) {
         const structure = data.structure || {};
+
+        // Refresh the project-level agentic quality summary (async, best-effort).
+        renderQualitySummary(data);
         
         // Debug: Log the is_showcase flag
         console.log('📊 API Response - is_showcase:', data.is_showcase, 'Type:', typeof data.is_showcase);
@@ -796,7 +886,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Add click handler for preview
         item.addEventListener('click', () => selectAsset(item, file, mediaType));
-        
+
+        // Overlay the agentic quality badge (async, non-blocking) for real
+        // image/video assets that have a critic verdict in their sidecar.
+        if (mediaType === 'img' || mediaType === 'video') {
+            decorateAssetBadge(item, file);
+        }
+
         container.appendChild(item);
     }
 
@@ -1785,7 +1881,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="text-preview-segment-text">${escapeHtml(description)}</div>
             </div>
         `;
-        
+        // Surface the agent's self-critique / quality scores for this video clip.
+        appendCriticPanel(config);
+
         currentEditableFile = videoFile;
         isTextEdited = false;
         regenerateBtn.disabled = true;
@@ -1817,7 +1915,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="text-preview-segment-text">${escapeHtml(description)}</div>
             </div>
         `;
-        
+        // Surface the agent's self-critique / quality scores for this image.
+        appendCriticPanel(config);
+
         currentEditableFile = imageFile;
         isTextEdited = false;
         regenerateBtn.disabled = true;
@@ -1926,7 +2026,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="text-preview-segment-text">${escapeHtml(description)}</div>
             </div>
         `;
-        
+        // Surface the agent's self-critique / quality scores for this image.
+        appendCriticPanel(config);
+
         currentEditableFile = imageFile;
         isTextEdited = false;
         regenerateBtn.disabled = true;
