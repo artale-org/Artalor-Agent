@@ -901,6 +901,13 @@ def mux_video_with_audio_segments(
     # Load valid videos
     video_segments = []
     opened_audios = []  # defer closing until after write
+    # Narration is NOT baked into per-clip audio. It is collected here and laid
+    # onto a SEPARATE global narration track positioned at each segment's
+    # (overlap-adjusted) window start AFTER concatenation. This guarantees each
+    # segment's TTS plays in full and is never truncated/eaten by crossfade
+    # overlap between clips (fixes "TTS cut off before it finishes").
+    # Each entry: {'seg_index': int, 'path': str}
+    pending_narrations = []
     for i, vp in enumerate(video_paths):
         if not vp or not os.path.exists(vp):
             print(f"⚠️ [VideoMux] Skipping invalid video path: {vp}")
@@ -933,58 +940,24 @@ def mux_video_with_audio_segments(
             except Exception as e:
                 print(f"⚠️ [VideoMux] Failed to process original audio: {str(e)}")
         
-        # 2. Add corresponding narration if available (do NOT close before final write)
+        # 2. Narration: DEFERRED to a separate global track (see pending_narrations).
+        #    We intentionally do NOT bake narration into this clip's audio and do
+        #    NOT truncate it to the clip duration here. It is placed later at the
+        #    segment's timeline-window start so its full length always plays,
+        #    unaffected by inter-clip crossfade overlap (fixes "TTS cut off").
         if narration_paths and i < len(narration_paths) and narration_paths[i] and not (isinstance(narration_paths[i], str) and str(narration_paths[i]).startswith('dummy://')):
-            # Assume absolute path protocol; resolve once and validate
             np_raw = narration_paths[i]
             narration_path = os.path.abspath(np_raw)
             if narration_path and os.path.exists(narration_path):
-                print(f"🎤 [VideoMux] Resolved narration path: {narration_path}")
-                print(f"🎤 [VideoMux] Adding narration to segment {i+1}")
-                try:
-                    narration = AudioFileClip(narration_path)
-                    
-                    # Check if narration loaded properly
-                    if narration.reader is None:
-                        print(f"⚠️ [VideoMux] Narration file corrupted: {narration_path}")
-                    else:
-                        # Adjust narration to match video duration
-                        if narration.duration > video.duration:
-                            narration = narration.subclipped(0, video.duration)
-                        elif narration.duration < video.duration:
-                            # Pad with silence using manual array concatenation
-                            # (concatenate_audioclips has a bug that loses audio at the beginning)
-                            try:
-                                fps = getattr(narration, 'fps', 44100)
-                                narration_arr = narration.to_soundarray(fps=fps)
-                                channels = narration_arr.shape[1] if narration_arr.ndim == 2 else 1
-                            except Exception:
-                                fps, channels = 44100, 2
-                                narration_arr = narration.to_soundarray(fps=fps)
-                            remaining = max(0.0, float(video.duration) - float(narration.duration))
-                            silence_samples = int(remaining * fps)
-                            silence_arr = np.zeros((silence_samples, channels), dtype=np.float32)
-                            padded_arr = np.concatenate([narration_arr, silence_arr], axis=0)
-                            narration = AudioArrayClip(padded_arr, fps=fps).with_duration(video.duration)
-                        
-                        narration_norm = _normalize_audio_clip(narration, target_rms=narration_target_rms) if normalize else narration
-                        narration_scaled = _scale_audio_clip(narration_norm, float(narration_volume))
-                        # Ensure narration starts at time 0 for proper mixing
-                        narration_scaled = narration_scaled.with_start(0)
-                        audio_tracks.append(narration_scaled)
-                        opened_audios.extend([narration_norm, narration_scaled])
-                        
-                        # Close original reader
-                        try:
-                            narration.close()
-                        except Exception:
-                            pass
-                except Exception as e:
-                    print(f"⚠️ [VideoMux] Failed to load narration {narration_path}: {str(e)}")
+                # seg_index = position of THIS clip within video_segments (invalid
+                # clips are skipped, so it equals len(video_segments) at append time).
+                pending_narrations.append({'seg_index': len(video_segments), 'path': narration_path})
+                print(f"\U0001F3A4 [VideoMux] Queued narration for segment {i+1} on global track: {os.path.basename(narration_path)}")
             else:
-                print(f"⚠️ [VideoMux] Narration file not found at: {narration_path}")
-        
-        # 3. Mix all audio tracks for this segment
+                print(f"\u26A0\uFE0F [VideoMux] Narration file not found at: {narration_path}")
+
+        # 3. Mix audio tracks for this segment (video ambient only; narration is
+        #    added later on the global track so transitions cannot cut it).
         if audio_tracks:
             print(f"🎚️ [VideoMux] Mixing {len(audio_tracks)} audio track(s) for segment {i+1}")
             mixed_audio = CompositeAudioClip(audio_tracks)
@@ -1032,6 +1005,54 @@ def mux_video_with_audio_segments(
             # No transition requested, or transition failed -> plain concat.
             segment_windows = _clip_windows(video_segments, 0.0)
             final_video = concatenate_videoclips(video_segments)
+
+    # --- Global narration track (fixes TTS being cut by transition overlap) ---
+    # Each segment's narration was deferred; place it at its overlap-adjusted
+    # window start so the full TTS always plays. Narration is anchored via
+    # ``with_start`` on a CompositeAudioClip over the whole final video, so
+    # inter-clip crossfade overlap can no longer eat a segment's narration tail.
+    if pending_narrations:
+        try:
+            total_dur = float(getattr(final_video, "duration", 0) or 0)
+            narration_layers = []
+            for item in pending_narrations:
+                seg_idx = item['seg_index']
+                npath = item['path']
+                # Window start for this segment (falls back to end-to-end if unknown).
+                if 0 <= seg_idx < len(segment_windows):
+                    seg_start = float(segment_windows[seg_idx][0])
+                else:
+                    seg_start = 0.0
+                try:
+                    nar = AudioFileClip(npath)
+                    if nar.reader is None:
+                        print(f"\u26A0\uFE0F [VideoMux] Narration file corrupted, skipping: {npath}")
+                        continue
+                    # Do NOT truncate to clip length. Only clamp the tail if it would
+                    # run past the end of the whole video (avoids exceeding timeline).
+                    if total_dur > 0 and (seg_start + nar.duration) > total_dur:
+                        max_len = max(0.05, total_dur - seg_start)
+                        if nar.duration > max_len:
+                            nar = nar.subclipped(0, max_len)
+                    nar_norm = _normalize_audio_clip(nar, target_rms=narration_target_rms) if normalize else nar
+                    nar_scaled = _scale_audio_clip(nar_norm, float(narration_volume)).with_start(seg_start)
+                    narration_layers.append(nar_scaled)
+                    opened_audios.extend([nar, nar_norm, nar_scaled])
+                    print(f"\U0001F3A4 [VideoMux] Placed narration at {seg_start:.2f}s (len {nar.duration:.2f}s): {os.path.basename(npath)}")
+                except Exception as e:
+                    print(f"\u26A0\uFE0F [VideoMux] Failed to place narration {npath}: {e}")
+            if narration_layers:
+                if final_video.audio is not None:
+                    mixed = CompositeAudioClip([final_video.audio] + narration_layers)
+                else:
+                    mixed = CompositeAudioClip(narration_layers)
+                final_video = final_video.with_audio(mixed)
+                opened_audios.append(mixed)
+                print(f"\U0001F39A\uFE0F [VideoMux] Mixed {len(narration_layers)} narration segment(s) on global track")
+        except Exception as e:
+            # Fail-safe: if the global narration track can't be built, the video
+            # still renders (just without per-segment narration).
+            print(f"\u26A0\uFE0F [VideoMux] Global narration track failed, continuing without it: {e}")
 
     # Add one full narration track after concatenation, if provided.
     if full_narration_path and not (isinstance(full_narration_path, str) and full_narration_path.startswith('dummy://')):
