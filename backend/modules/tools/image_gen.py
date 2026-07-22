@@ -445,16 +445,23 @@ def generate_image(prompt: str, model='kling-v2', file_path=None, ref_image_path
 
     os.makedirs(os.path.dirname(file_path), exist_ok=True)
     try:
-        if model.startswith('dall-e') or model.startswith('gpt'):
-            url = _gpt_gen(prompt, model, ref_image_path)
-        elif model.startswith('kling'):
-            url = _kling_gen(prompt, ref_image_path, model,
-                             max_retries=max_retries, should_abort=should_abort)
-        elif model.startswith('fal-ai/'):
-            url = _fal_gen(prompt=prompt, model=model, ref_image_path=ref_image_path, **kwargs)
-        else:
-            url = _replicate_gen(prompt=prompt, model=model, ref_image_path=ref_image_path,
-                                 max_retries=max_retries, should_abort=should_abort, **kwargs)
+        # W4: dispatch through the provider registry instead of a startswith
+        # chain. The registry resolves model -> provider (openai/kling/fal/
+        # replicate) with the same ordering as before; each provider reuses W1's
+        # reliability layer (call_external / run_replicate_prediction) and the
+        # explicit key mapping in modules.providers.keymap.
+        from modules.providers import get_registry, GenerationRequest
+
+        request = GenerationRequest(
+            model=model,
+            kind='image',
+            prompt=prompt,
+            reference_images=ref_image_path,
+            params=dict(kwargs),
+            max_retries=max_retries,
+            should_abort=should_abort,
+        )
+        url = get_registry().generate(request)
 
         if url is not None:
             # Handle case where URL is a list (some models return list of URLs)
@@ -510,7 +517,17 @@ if __name__ == "__main__":
 _MODELS_CONFIG_CACHE = None
 
 def _get_model_input_schema(model_name):
-    """Retrieve input schema for a model from models_config.json"""
+    """Retrieve input schema for a model from models_config.json.
+
+    W4: delegates to the shared ``modules.providers.keymap`` store so this loader
+    is not duplicated across the tools. Thin wrapper kept for backward compat.
+    """
+    from modules.providers import keymap
+    return keymap.get_input_schema(model_name)
+
+
+def _get_model_input_schema_legacy(model_name):
+    """(Deprecated) original in-file loader, retained for reference only."""
     global _MODELS_CONFIG_CACHE
     if _MODELS_CONFIG_CACHE is None:
         try:

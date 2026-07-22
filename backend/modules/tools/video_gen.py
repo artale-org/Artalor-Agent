@@ -32,7 +32,17 @@ load_env()
 _MODELS_CONFIG_CACHE = None
 
 def _get_model_input_schema(model_name):
-    """Retrieve input schema for a model from models_config.json"""
+    """Retrieve input schema for a model from models_config.json.
+
+    W4: delegates to the shared ``modules.providers.keymap`` store so this loader
+    is not duplicated across the tools. Thin wrapper kept for backward compat.
+    """
+    from modules.providers import keymap
+    return keymap.get_input_schema(model_name)
+
+
+def _get_model_input_schema_legacy(model_name):
+    """(Deprecated) original in-file loader, retained for reference only."""
     global _MODELS_CONFIG_CACHE
     if _MODELS_CONFIG_CACHE is None:
         try:
@@ -435,14 +445,26 @@ def generate_video(prompt, start_image_path, end_image_path, model='kwaivgi/klin
         else:
             raise ValueError("No valid image file found for video generation")
     
-    if model.startswith('kling'):
-        url = _kling_video_gen(prompt, start_image_path, end_image_path, model,
-                               max_retries=max_retries, should_abort=should_abort)
-    elif model.startswith('fal-ai/'):
-        url = _fal_gen(prompt, start_image_path, end_image_path, model)
-    else:
-        url = _replicate_gen(prompt, start_image_path, end_image_path, model,
-                             max_retries=max_retries, should_abort=should_abort, **kwargs)
+    # W4: dispatch through the provider registry instead of a startswith chain.
+    # The registry resolves model -> provider (kling/fal/replicate) with the same
+    # ordering as before; each provider reuses W1's reliability layer
+    # (call_external / run_replicate_prediction) and the explicit key mapping in
+    # modules.providers.keymap. first_frame/last_frame either come in as
+    # positional args or already-converted keys in kwargs (handled by the
+    # provider's key mapping).
+    from modules.providers import get_registry, GenerationRequest
+
+    request = GenerationRequest(
+        model=model,
+        kind='video',
+        prompt=prompt,
+        first_frame=start_image_path,
+        last_frame=end_image_path,
+        params=dict(kwargs),
+        max_retries=max_retries,
+        should_abort=should_abort,
+    )
+    url = get_registry().generate(request)
 
     if url is not None:
         if file_path is None:

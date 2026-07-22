@@ -99,10 +99,17 @@ def replicate_tts(
             inputs[key] = kwargs[key]
 
     try:
-        output = run_replicate_prediction(
-            model, inputs, label="tts",
+        # W4: route through the provider registry (resolves to ReplicateProvider
+        # for these models). The provider reuses W1's run_replicate_prediction, so
+        # polling/retry/breaker behaviour is unchanged. We keep the RuntimeError
+        # failure contract here so a single audio segment degrades as before.
+        from modules.providers import get_registry, GenerationRequest
+
+        request = GenerationRequest(
+            model=model, kind="tts", prompt=text, params=inputs,
             max_retries=max_retries, should_abort=should_abort,
         )
+        output = get_registry().generate(request)
     except CircuitOpenError as e:
         raise RuntimeError(f"Replicate TTS circuit open: {e}")
     if output is None:
@@ -125,10 +132,15 @@ def replicate_bgm(prompt: str, duration_s: float = 20.0, model: str = "stability
     """
     inputs = { "prompt": prompt, "duration": int(duration_s + 0.99) }  # input for duration is int
     try:
-        output = run_replicate_prediction(
-            model, inputs, label="bgm",
+        # W4: route through the provider registry (ReplicateProvider). Reuses
+        # W1's run_replicate_prediction under the hood; RuntimeError contract kept.
+        from modules.providers import get_registry, GenerationRequest
+
+        request = GenerationRequest(
+            model=model, kind="bgm", prompt=prompt, params=inputs,
             max_retries=max_retries, should_abort=should_abort,
         )
+        output = get_registry().generate(request)
     except CircuitOpenError as e:
         raise RuntimeError(f"Replicate BGM circuit open: {e}")
     if output is None:
