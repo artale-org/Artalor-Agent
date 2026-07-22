@@ -43,6 +43,11 @@ See LICENSE.md for full terms.
         <div class="header">
             <h2>Hi friend,</h2>
             <p>What are we creating today?</p>
+            <div class="hero-badges" aria-label="Platform capabilities">
+                <span class="hero-badge"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i> Agentic planning</span>
+                <span class="hero-badge"><i class="fas fa-shield-halved" aria-hidden="true"></i> Self-checked quality</span>
+                <span class="hero-badge"><i class="fas fa-sliders" aria-hidden="true"></i> Editable results</span>
+            </div>
         </div>
 
         <!-- Workflow Type Toggle -->
@@ -60,6 +65,8 @@ See LICENSE.md for full terms.
             <div class="input-area">
                 <textarea id="requirement" name="requirement" required>Create an advertisement video for this [product name]</textarea>
                 <div class="input-hint">Upload one product image and optionally mention the product name</div>
+                <!-- Live thumbnail preview of the chosen product image (populated by script.js). -->
+                <div id="file-preview" class="file-preview" aria-live="polite"></div>
                 <div class="input-actions">
                     <div class="icons">
                         <label for="product_image" class="icon-label" data-tooltip="Upload product image">

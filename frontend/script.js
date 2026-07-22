@@ -116,11 +116,51 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
+    // Render a thumbnail + filename chip for the chosen product image, or clear
+    // it when no file is selected. Keeps the upload state obvious and premium.
+    const filePreview = document.getElementById('file-preview');
+    function showProductImagePreview(file) {
+        if (!filePreview) return;
+        if (!file) {
+            filePreview.innerHTML = '';
+            filePreview.classList.remove('has-image');
+            return;
+        }
+        // Revoke any prior object URL to avoid leaks.
+        const prevImg = filePreview.querySelector('img');
+        if (prevImg && prevImg.src.startsWith('blob:')) {
+            try { URL.revokeObjectURL(prevImg.src); } catch (_e) { /* ignore */ }
+        }
+        const url = URL.createObjectURL(file);
+        filePreview.classList.add('has-image');
+        filePreview.innerHTML = `
+            <div class="file-preview-thumb">
+                <img src="${url}" alt="Selected product image preview">
+            </div>
+            <div class="file-preview-meta">
+                <span class="file-preview-name">${escapeHtml(file.name)}</span>
+                <span class="file-preview-hint"><i class="fas fa-check-circle"></i> Ready to generate</span>
+            </div>
+            <button type="button" class="file-preview-remove" aria-label="Remove selected image" title="Remove image">
+                <i class="fas fa-times"></i>
+            </button>`;
+        const removeBtn = filePreview.querySelector('.file-preview-remove');
+        if (removeBtn) {
+            removeBtn.addEventListener('click', () => {
+                productImage.value = '';
+                fileNameSpan.textContent = '';
+                showProductImagePreview(null);
+            });
+        }
+    }
+
     productImage.addEventListener('change', function() {
         if (productImage.files.length > 0) {
             fileNameSpan.textContent = productImage.files[0].name;
+            showProductImagePreview(productImage.files[0]);
         } else {
             fileNameSpan.textContent = '';
+            showProductImagePreview(null);
         }
     });
 
@@ -163,6 +203,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 
                 // Update the file name display
                 fileNameSpan.textContent = file.name;
+                showProductImagePreview(file);
             }
         }
     }, false);
