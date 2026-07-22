@@ -295,6 +295,398 @@ def _apply_crossfade_transitions(video_segments: list, fade_duration: float):
         return None
 
 
+# --- Added (E1 editor): Ken Burns, transition styles, intro/outro cards -------
+
+# Supported inter-clip transition styles (professional-ad grade). ``dissolve`` is
+# the V3 crossfade; ``cut`` disables transitions; the rest are moviepy 2.x fx.
+_TRANSITION_STYLES = ("dissolve", "slide", "zoom", "fadeblack", "cut")
+
+
+def map_transition_style(transition_text: str, default: str = "dissolve") -> str:
+    """Map a free-text storyboard ``transition`` string to a known style key.
+
+    Storyboard frames carry human-readable transitions like ``"Fade into the next
+    scene"`` / ``"Cut to detail shot"`` / ``"Dissolve to ending scene"`` /
+    ``"Fade out to black"``. This maps those (case-insensitive substring match)
+    onto one of :data:`_TRANSITION_STYLES`, falling back to ``default``.
+
+    Args:
+        transition_text: the per-frame ``transition`` description (may be None).
+        default: style to use when nothing matches (kept ``dissolve`` for parity).
+
+    Returns:
+        One of ``dissolve`` / ``slide`` / ``zoom`` / ``fadeblack`` / ``cut``.
+    """
+    if not transition_text or not str(transition_text).strip():
+        return default
+    t = str(transition_text).strip().lower()
+    # Exact style name wins (allows a global override to pass a raw style key).
+    if t in _TRANSITION_STYLES:
+        return t
+    # Ordered heuristics: most specific phrases first.
+    if "black" in t:
+        return "fadeblack"
+    if "dissolve" in t:
+        return "dissolve"
+    if "fade" in t:
+        # "fade into"/"fade in" -> soft dissolve; "fade to/out black" handled above.
+        return "dissolve"
+    if "slide" in t or "wipe" in t or "push" in t or "swipe" in t:
+        return "slide"
+    if "zoom" in t or "punch" in t:
+        return "zoom"
+    if "cut" in t or "hard" in t or "jump" in t:
+        return "cut"
+    return default
+
+
+def ken_burns_clip(
+    image_path: str,
+    duration: float,
+    *,
+    target_size: tuple = None,
+    zoom: float = 0.12,
+    direction: str = "auto",
+    seed: int = 0,
+    fps: int = 24,
+):
+    """Synthesize a slow pan/zoom ("Ken Burns") video clip from a still image.
+
+    Fills a fixed ``target_size`` canvas with the (aspect-preserving, slightly
+    over-scaled) image and animates a time-varying zoom + pan so a static frame
+    gains cinematic motion. Built with moviepy 2.x: ``ImageClip.resized(...)`` for
+    the cover fit, ``with_effects([Resize(size_fn)])`` for the time-varying zoom,
+    ``with_position(pos_fn)`` for the pan, composited onto a fixed-size canvas.
+
+    This is primarily a **fallback**: when a segment's rendered ``video_v1.mp4`` is
+    missing/failed but its first/last frame image exists, the node can synthesize
+    a Ken Burns clip so the timeline keeps motion instead of freezing.
+
+    Args:
+        image_path: path to a still image (png/jpg).
+        duration: clip length in seconds (clamped to a small positive minimum).
+        target_size: ``(w, h)`` output canvas; defaults to the image's own size.
+        zoom: fractional zoom applied across the clip (e.g. 0.12 = 12%).
+        direction: ``"in"``/``"out"`` zoom, or ``"auto"`` to vary per ``seed``.
+        seed: index used to vary auto direction / pan so consecutive clips differ.
+        fps: frame rate for the synthesized clip.
+
+    Returns:
+        A moviepy clip (``CompositeVideoClip``) with ``duration`` and audio=None,
+        or ``None`` if the image cannot be turned into a clip.
+
+    Fail-safe: on any error building the animated version, falls back to a plain
+    static :class:`ImageClip` (still valid, just no motion); returns ``None`` only
+    if even the static clip cannot be created.
+    """
+    try:
+        dur = float(duration)
+    except Exception:
+        dur = 3.0
+    if dur <= 0.05:
+        dur = 3.0
+    if not image_path or not os.path.exists(image_path):
+        print(f"⚠️ [KenBurns] Image not found: {image_path}")
+        return None
+
+    from moviepy import ImageClip, CompositeVideoClip
+    from moviepy.video.fx import Resize
+
+    # Load once to learn native size; decide target canvas.
+    try:
+        probe = ImageClip(image_path)
+        iw, ih = int(probe.size[0]), int(probe.size[1])
+        try:
+            probe.close()
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"⚠️ [KenBurns] Could not open image {image_path}: {e}")
+        return None
+
+    if target_size and len(target_size) == 2:
+        TW, TH = int(target_size[0]), int(target_size[1])
+    else:
+        TW, TH = iw, ih
+    TW = max(2, TW - (TW % 2))  # even dims keep libx264/yuv420p happy
+    TH = max(2, TH - (TH % 2))
+
+    try:
+        zoom = float(zoom)
+    except Exception:
+        zoom = 0.12
+    zoom = max(0.02, min(zoom, 0.4))
+
+    # Resolve direction (auto varies deterministically by seed).
+    if direction not in ("in", "out"):
+        direction = "in" if (int(seed) % 2 == 0) else "out"
+
+    try:
+        # Cover-fit with headroom so the pan never exposes canvas edges.
+        headroom = 1.0 + zoom + 0.05
+        scale = max(TW / iw, TH / ih) * headroom
+        bw, bh = int(iw * scale), int(ih * scale)
+        base = ImageClip(image_path).resized((bw, bh)).with_duration(dur)
+
+        if direction == "in":
+            z0, z1 = 1.0, 1.0 + zoom
+        else:
+            z0, z1 = 1.0 + zoom, 1.0
+
+        def size_fn(t: float):
+            p = min(1.0, max(0.0, t / dur))
+            f = z0 + (z1 - z0) * p
+            return (max(2, int(bw * f)), max(2, int(bh * f)))
+
+        # Pan: gently drift horizontally (biased by seed) while keeping vertical
+        # roughly centered so the subject stays on-frame.
+        pan_bias = 0.15 if (int(seed) % 2 == 0) else -0.15
+
+        def pos_fn(t: float):
+            p = min(1.0, max(0.0, t / dur))
+            f = z0 + (z1 - z0) * p
+            cw, ch = bw * f, bh * f
+            x = -(cw - TW) * (0.5 + pan_bias * (p - 0.5))
+            y = -(ch - TH) * 0.5
+            return (x, y)
+
+        moving = base.with_effects([Resize(size_fn)]).with_position(pos_fn)
+        clip = CompositeVideoClip([moving], size=(TW, TH)).with_duration(dur).with_fps(fps)
+        print(f"🎥 [KenBurns] Synthesized {dur:.2f}s pan/zoom ({direction}) from {os.path.basename(image_path)}")
+        return clip
+    except Exception as e:
+        print(f"⚠️ [KenBurns] Animated build failed ({e}); falling back to static image clip")
+        try:
+            still = ImageClip(image_path).resized((TW, TH)).with_duration(dur).with_fps(fps)
+            return still
+        except Exception as e2:
+            print(f"⚠️ [KenBurns] Static fallback also failed: {e2}")
+            return None
+
+
+def _apply_transitions(video_segments: list, fade_duration: float, styles: list):
+    """Concatenate ``video_segments`` applying a per-boundary transition ``style``.
+
+    Extends the V3 crossfade into selectable, professional-ad transition styles:
+
+    * ``dissolve``  – crossfade (the V3 behaviour), overlapping clips.
+    * ``slide``     – incoming clip slides in from a side (``SlideIn``), overlap.
+    * ``zoom``      – incoming clip crossfades while zooming in (``CrossFadeIn`` + ``Resize``).
+    * ``fadeblack`` – outgoing clip fades to black, incoming fades in (no overlap).
+    * ``cut``       – hard cut (no effect, end-to-end).
+
+    ``styles[i]`` is the transition applied at the boundary *entering* clip ``i``
+    (``styles[0]`` is ignored – nothing precedes the first clip). All fades are
+    clamped so they never exceed the shortest clip. On any failure this returns
+    ``None`` so the caller falls back to plain chained concatenation (fail-safe).
+
+    Args:
+        video_segments: ordered list of clips (already muxed audio).
+        fade_duration: base transition length (seconds); clamped per clip.
+        styles: per-clip style keys aligned with ``video_segments``.
+
+    Returns:
+        A composed clip, or ``None`` if the transition timeline could not be built.
+    """
+    if not video_segments or len(video_segments) < 2 or fade_duration <= 0:
+        return None
+    try:
+        from moviepy.video.fx import CrossFadeIn, SlideIn, FadeIn, FadeOut, Resize
+
+        min_dur = min(float(getattr(c, "duration", 0) or 0) for c in video_segments)
+        safe_fade = float(max(0.05, min(fade_duration, max(0.05, min_dur * 0.5))))
+
+        # Normalize styles list to one entry per clip.
+        norm = []
+        for i in range(len(video_segments)):
+            s = styles[i] if styles and i < len(styles) and styles[i] else "dissolve"
+            s = s if s in _TRANSITION_STYLES else "dissolve"
+            norm.append(s)
+
+        # If every boundary is a plain crossfade, reuse the proven V3 path.
+        if all(s == "dissolve" for s in norm[1:]):
+            return _apply_crossfade_transitions(video_segments, fade_duration)
+
+        # ``fadeblack`` uses no negative padding (dip to black between clips), so
+        # it is incompatible with a single global ``padding`` on compose. We build
+        # the timeline manually by placing each clip with an explicit start time,
+        # subtracting overlap only for the overlapping styles.
+        from moviepy import CompositeVideoClip
+
+        placed = []
+        cursor = 0.0
+        for idx, clip in enumerate(video_segments):
+            style = norm[idx]
+            c = clip
+            if idx == 0:
+                c = c.with_start(0.0)
+                placed.append(c)
+                cursor = float(getattr(clip, "duration", 0) or 0)
+                continue
+            if style == "cut":
+                c = c.with_start(cursor)
+                cursor += float(getattr(clip, "duration", 0) or 0)
+            elif style == "fadeblack":
+                # Outgoing already placed; fade it out, fade this one in, no overlap.
+                prev = placed[-1]
+                placed[-1] = prev.with_effects([FadeOut(safe_fade)])
+                c = c.with_effects([FadeIn(safe_fade)]).with_start(cursor)
+                cursor += float(getattr(clip, "duration", 0) or 0)
+            elif style == "slide":
+                c = c.with_effects([SlideIn(safe_fade, "left")]).with_start(cursor - safe_fade)
+                cursor = (cursor - safe_fade) + float(getattr(clip, "duration", 0) or 0)
+            elif style == "zoom":
+                def _zoom_fn(t, f=safe_fade):
+                    if t >= f:
+                        return 1.0
+                    return 1.08 - 0.08 * (t / f)
+                c = c.with_effects([CrossFadeIn(safe_fade), Resize(_zoom_fn)]).with_start(cursor - safe_fade)
+                cursor = (cursor - safe_fade) + float(getattr(clip, "duration", 0) or 0)
+            else:  # dissolve
+                c = c.with_effects([CrossFadeIn(safe_fade)]).with_start(cursor - safe_fade)
+                cursor = (cursor - safe_fade) + float(getattr(clip, "duration", 0) or 0)
+            placed.append(c)
+
+        size = video_segments[0].size
+        composed = CompositeVideoClip(placed, size=size).with_duration(cursor)
+        print(f"🎞️ [VideoMux] Applied styled transitions {norm[1:]} ({safe_fade:.2f}s) across {len(video_segments)} clips")
+        return composed
+    except Exception as e:
+        print(f"⚠️ [VideoMux] Styled transitions failed, falling back to plain concat: {e}")
+        return None
+
+
+def build_card_clip(
+    spec: dict,
+    video_size: tuple,
+    *,
+    duration: float = 2.0,
+    font: str = None,
+    fade: float = 0.4,
+    fps: int = 24,
+):
+    """Build a short intro/outro title/CTA card clip on a dark, on-brand canvas.
+
+    Renders a clean, centered composition: an optional (larger) title/hook line,
+    a subtitle/CTA line, and an optional hero/logo image, over a solid dark
+    background, with a fade in/out. Reuses :func:`_resolve_subtitle_font` for
+    typography so it matches burned-in captions.
+
+    Args:
+        spec: dict with any of ``title`` (str), ``subtitle`` (str),
+            ``logo_path`` (str image path), ``bg_color`` ((r,g,b) tuple),
+            ``accent_color`` ((r,g,b) for the subtitle/CTA text).
+        video_size: ``(w, h)`` of the main video (card matches it).
+        duration: card length in seconds.
+        font: optional explicit TrueType font path.
+        fade: fade in/out length (seconds).
+        fps: card frame rate.
+
+    Returns:
+        A composited card clip (audio=None), or ``None`` if it cannot be rendered
+        (caller must treat ``None`` as "skip this card" — never fatal).
+    """
+    if not isinstance(spec, dict):
+        return None
+    title = str(spec.get("title") or "").strip()
+    subtitle = str(spec.get("subtitle") or "").strip()
+    logo_path = spec.get("logo_path")
+    if not title and not subtitle and not (logo_path and os.path.exists(str(logo_path))):
+        return None  # nothing to show
+
+    try:
+        dur = float(duration)
+    except Exception:
+        dur = 2.0
+    dur = max(0.6, min(dur, 6.0))
+
+    try:
+        TW, TH = int(video_size[0]), int(video_size[1])
+    except Exception:
+        return None
+    TW = max(2, TW - (TW % 2))
+    TH = max(2, TH - (TH % 2))
+
+    bg_color = spec.get("bg_color") or (12, 18, 28)
+    accent_color = spec.get("accent_color") or (180, 210, 255)
+
+    try:
+        from moviepy import ColorClip, CompositeVideoClip
+        from moviepy.video.fx import FadeIn, FadeOut
+    except Exception as e:
+        print(f"⚠️ [Card] moviepy classes unavailable; skipping card: {e}")
+        return None
+
+    font_path = _resolve_subtitle_font(font)
+
+    layers = []
+    try:
+        bg = ColorClip(size=(TW, TH), color=tuple(int(c) for c in bg_color)).with_duration(dur)
+        layers.append(bg)
+    except Exception as e:
+        print(f"⚠️ [Card] Could not build background; skipping card: {e}")
+        return None
+
+    # Optional hero/logo image (bottom third), aspect-preserved.
+    if logo_path and os.path.exists(str(logo_path)):
+        try:
+            from moviepy import ImageClip
+
+            hero_h = int(TH * 0.24)
+            hero = (
+                ImageClip(str(logo_path))
+                .resized(height=hero_h)
+                .with_duration(dur)
+                .with_position(("center", int(TH * 0.66)))
+            )
+            layers.append(hero)
+        except Exception as e:
+            print(f"⚠️ [Card] Logo/hero render failed (continuing without it): {e}")
+
+    # Text layers (need a font; without one we still return the bg+logo card).
+    if font_path and (title or subtitle):
+        try:
+            from moviepy import TextClip
+
+            box_w = int(TW * 0.86)
+            if title:
+                tsize = max(24, int(TH * 0.13))
+                tclip = TextClip(
+                    text=title, font=font_path, font_size=tsize,
+                    color="white", stroke_color="black", stroke_width=max(1, tsize // 24),
+                    method="caption", text_align="center", size=(box_w, None),
+                )
+                tclip = tclip.with_duration(dur).with_position(("center", int(TH * 0.28)))
+                layers.append(tclip)
+            if subtitle:
+                ssize = max(18, int(TH * 0.072))
+                sclip = TextClip(
+                    text=subtitle, font=font_path, font_size=ssize,
+                    color=tuple(int(c) for c in accent_color),
+                    stroke_color="black", stroke_width=max(1, ssize // 28),
+                    method="caption", text_align="center", size=(box_w, None),
+                )
+                sclip = sclip.with_duration(dur).with_position(("center", int(TH * 0.50)))
+                layers.append(sclip)
+        except Exception as e:
+            print(f"⚠️ [Card] Text render failed (continuing with visuals only): {e}")
+
+    if len(layers) <= 1 and not (logo_path and os.path.exists(str(logo_path))):
+        # Only a bare background and no meaningful content -> not worth a card.
+        return None
+
+    try:
+        card = CompositeVideoClip(layers, size=(TW, TH)).with_duration(dur).with_fps(fps)
+        if fade and fade > 0:
+            f = float(min(fade, dur / 2.0))
+            card = card.with_effects([FadeIn(f), FadeOut(f)])
+        print(f"🪧 [Card] Built {dur:.2f}s card (title={bool(title)}, subtitle={bool(subtitle)}, logo={bool(logo_path)})")
+        return card
+    except Exception as e:
+        print(f"⚠️ [Card] Card composite failed; skipping card: {e}")
+        return None
+
+
 def _build_subtitle_clips(
     subtitle_texts: list,
     segment_windows: list,
@@ -439,6 +831,10 @@ def mux_video_with_audio_segments(
     output_preset: str = "medium",
     output_bitrate: str = None,
     output_audio_bitrate: str = "192k",
+    transition_styles: list = None,
+    intro_card: dict = None,
+    outro_card: dict = None,
+    card_duration: float = 2.0,
 ) -> str:
     """
     Merge multiple video segments with either segmented narration or one full narration track, plus optional BGM.
@@ -472,6 +868,16 @@ def mux_video_with_audio_segments(
                       stays audible above ambient video + BGM).
         output_fps / output_preset / output_bitrate / output_audio_bitrate: libx264/AAC
                       encoding knobs. faststart is enabled via ``ffmpeg_params`` for web.
+        transition_styles: optional per-segment transition style keys aligned with
+                      ``video_paths`` (``dissolve``/``slide``/``zoom``/``fadeblack``/
+                      ``cut``). ``styles[i]`` is the transition entering clip ``i``.
+                      When None, the plain crossfade (V3 behaviour) is used. Any
+                      failure degrades to plain concatenation (fail-safe).
+        intro_card / outro_card: optional dict specs (``title``/``subtitle``/
+                      ``logo_path``/``bg_color``/``accent_color``) rendered as short
+                      title/CTA cards prepended/appended to the timeline. A card that
+                      fails to render is simply skipped (never breaks the video).
+        card_duration: intro/outro card length in seconds (default 2.0).
 
     All audio tracks are normalized first (RMS-based) to ensure consistent loudness,
     then scaled to appropriate levels before mixing to prevent volume inconsistencies.
@@ -596,9 +1002,11 @@ def mux_video_with_audio_segments(
     # crossfade overlap). Used later to time burned-in subtitle captions.
     segment_windows = _clip_windows(video_segments, transition_duration)
 
-    # Concatenate all video segments. Prefer a smooth crossfade transition; if
-    # anything about the transition fails, fall back to plain concatenation so a
-    # valid video is always produced (fail-safe).
+    # Concatenate all video segments. Prefer a smooth transition; if anything
+    # about the transition fails, fall back to plain concatenation so a valid
+    # video is always produced (fail-safe). When ``transition_styles`` provides
+    # per-segment styles (slide/zoom/fadeblack/cut), use the styled dispatcher;
+    # otherwise keep the V3 crossfade path exactly.
     if len(video_segments) == 1:
         final_video = video_segments[0]
         segment_windows = _clip_windows(video_segments, 0.0)
@@ -606,7 +1014,16 @@ def mux_video_with_audio_segments(
         final_video = None
         if transition_duration and transition_duration > 0:
             try:
-                final_video = _apply_crossfade_transitions(video_segments, transition_duration)
+                use_styled = bool(transition_styles) and any(
+                    s and s != "dissolve" for s in transition_styles[1:]
+                )
+                if use_styled:
+                    final_video = _apply_transitions(
+                        video_segments, transition_duration, list(transition_styles)
+                    )
+                if final_video is None:
+                    # No/failed styled transitions -> proven crossfade path.
+                    final_video = _apply_crossfade_transitions(video_segments, transition_duration)
             except Exception as e:
                 # Belt-and-braces: even an unexpected error must not break the render.
                 print(f"⚠️ [VideoMux] Transition step raised, falling back to plain concat: {e}")
@@ -744,6 +1161,56 @@ def mux_video_with_audio_segments(
         ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
         output_path = os.path.join("videos", f"final_complete_{ts}.mp4")
     
+    # Prepend/append optional intro & outro title/CTA cards. Each card is built
+    # to match the main video size and concatenated with a compose method so a
+    # size mismatch cannot corrupt the timeline. A card that fails to build is
+    # skipped (fail-safe) and the video is produced exactly as before. When an
+    # intro card is added, subtitle windows are shifted so captions still align
+    # with their segments on the extended timeline.
+    card_clips = []  # keep refs to close after write
+    intro_shift = 0.0
+    if intro_card or outro_card:
+        try:
+            main_size = final_video.size
+            pieces = [final_video]
+            if intro_card:
+                intro_clip = build_card_clip(
+                    intro_card, main_size, duration=card_duration,
+                    font=subtitle_font, fps=(output_fps or 24),
+                )
+                if intro_clip is not None:
+                    pieces = [intro_clip] + pieces
+                    card_clips.append(intro_clip)
+                    intro_shift = float(getattr(intro_clip, "duration", 0) or 0)
+            if outro_card:
+                outro_clip = build_card_clip(
+                    outro_card, main_size, duration=card_duration,
+                    font=subtitle_font, fps=(output_fps or 24),
+                )
+                if outro_clip is not None:
+                    pieces = pieces + [outro_clip]
+                    card_clips.append(outro_clip)
+            if len(pieces) > 1:
+                base_audio = final_video.audio
+                sequenced = concatenate_videoclips(pieces, method="compose")
+                # Cards carry no audio; re-attach the mixed main-video audio,
+                # shifted by the intro card duration so it stays in sync.
+                if base_audio is not None:
+                    try:
+                        sequenced = sequenced.with_audio(base_audio.with_start(intro_shift))
+                    except Exception as ae:
+                        print(f"⚠️ [VideoMux] Could not re-anchor audio after cards: {ae}")
+                final_video = sequenced
+                # Shift subtitle windows so captions stay on their segments.
+                if intro_shift > 0 and segment_windows:
+                    segment_windows = [
+                        (s + intro_shift, e + intro_shift) for (s, e) in segment_windows
+                    ]
+                print(f"🪧 [VideoMux] Added {len(card_clips)} card(s) (intro_shift={intro_shift:.2f}s)")
+        except Exception as e:
+            # Any failure -> keep the card-free video (graceful degradation).
+            print(f"⚠️ [VideoMux] Intro/outro cards failed, rendering without cards: {e}")
+
     # Burn in timed subtitle captions (fail-safe: never blocks the render).
     subtitle_overlays = []
     if subtitle_enable and subtitle_texts:
@@ -800,6 +1267,11 @@ def mux_video_with_audio_segments(
     except Exception:
         pass
     for clip in subtitle_overlays:
+        try:
+            clip.close()
+        except Exception:
+            pass
+    for clip in card_clips:
         try:
             clip.close()
         except Exception:
