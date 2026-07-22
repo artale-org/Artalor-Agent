@@ -138,6 +138,22 @@ See LICENSE.md for full terms.
                         </div>
                     </div>
 
+                    <!-- Storyboard Timeline (enhanced reviewer) -->
+                    <!-- Horizontal, scrollable storyboard track. One tile per
+                         storyboard frame (width proportional to duration),
+                         showing thumbnail + duration + shot/transition badges +
+                         narration + a critic quality dot. Read-only: click a
+                         tile to SELECT that segment and drive agent actions. -->
+                    <section class="storyboard-section" id="storyboard-section" aria-label="Storyboard timeline">
+                        <div class="storyboard-section-header">
+                            <h4><i class="fas fa-clapperboard" aria-hidden="true"></i> Storyboard Timeline</h4>
+                            <span class="storyboard-total" id="storyboard-total" aria-live="polite"></span>
+                        </div>
+                        <div class="storyboard-timeline" id="storyboard-timeline" role="group" aria-label="Storyboard segments (click a segment to edit)">
+                            <div class="tl-empty"><i class="fas fa-film" aria-hidden="true"></i> Storyboard timeline will appear here once the storyboard is generated.</div>
+                        </div>
+                    </section>
+
                     <!-- Data Version Management -->
                     <div class="version-management-section" id="version-management-section">
                         <div class="command-header">
@@ -181,6 +197,15 @@ See LICENSE.md for full terms.
                         <div class="text-preview-content" id="text-preview-content">
                             <p class="text-preview-placeholder">Select an asset to view details</p>
                         </div>
+
+                        <!-- Segment Operations (enhanced reviewer, per-segment
+                             agent controls). Populated by results.js when a
+                             timeline tile / sub_video asset is selected. These
+                             controls route through the EXISTING regenerate /
+                             rerun endpoints; transition/subtitle/volume are
+                             edit-node params stored client-side and applied on
+                             the next rerun (no backend change). -->
+                        <div class="segment-ops-panel" id="segment-ops-panel" style="display: none;" aria-label="Segment operations"></div>
 
                         <!-- Resize Handle -->
                         <div class="panel-resize-handle" id="panel-resize-handle" style="display: none;" title="Drag to resize" role="separator" aria-label="Resize panels" aria-orientation="horizontal">

@@ -335,6 +335,9 @@ const ArtalorCritic = {
     buildCriticPanelHtml,
     summarizeCritics,
     buildSummaryHtml,
+    // Exposed so other modules (e.g. timeline.js quality dots) can reuse the
+    // exact pass/warn/fail classification instead of duplicating the logic.
+    _classify: classify,
 };
 
 if (typeof window !== 'undefined') {

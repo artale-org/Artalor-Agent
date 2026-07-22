@@ -30,6 +30,9 @@ import { getApiKeys } from './config.js';
 // Side-effect import: exposes window.ArtalorCritic (quality-score renderer)
 // for the classic-script results.js. Keep after escape.js is available.
 import './critic.js';
+// Side-effect import: exposes window.ArtalorTimeline (storyboard timeline /
+// enhanced reviewer) for the classic-script results.js.
+import './timeline.js';
 
 let controller = null;
 let monitor = null;

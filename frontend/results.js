@@ -377,16 +377,298 @@ document.addEventListener('DOMContentLoaded', () => {
             const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}`, { cache: 'no-store' });
             const resultsData = await resultsRes.json();
             updateAssets(resultsData);
+            // Keep the storyboard timeline in sync with live asset progress.
+            syncTimelineWithAssets(resultsData);
         } catch (error) {
             console.error('Error refreshing assets:', error);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Storyboard TIMELINE (enhanced reviewer) — E2.
+    // A horizontal storyboard track that visualizes each frame/segment and
+    // lets the user click a segment to drive the existing agent-centric
+    // regenerate / tweak flow. Uses window.ArtalorTimeline (js/timeline.js),
+    // reuses fetchCriticForAsset for quality dots, ArtalorProgress-driven
+    // asset refresh for live fill-in, and escapeHtml/a11y throughout.
+    // ------------------------------------------------------------------
+    let timelineController = null;
+    let timelineModel = [];           // buildTimelineModel(...).segments
+    let timelineLoaded = false;
+    // Per-segment edit-node params the user tweaks in the ops panel. These are
+    // client-side settings applied on the NEXT rerun (the backend edit node
+    // already accepts transition/subtitle/volume; we do NOT add endpoints).
+    // Shape: { [subVideoIndex]: { transition, subtitle, volume } }
+    const segmentEditSettings = {};
+
+    function getTimelineController() {
+        if (timelineController) return timelineController;
+        const host = document.getElementById('storyboard-timeline');
+        if (!host || !window.ArtalorTimeline) return null;
+        timelineController = new window.ArtalorTimeline.StoryboardTimeline(host, {
+            taskId,
+            onSelect: onTimelineSelect,
+        });
+        return timelineController;
+    }
+
+    // Load the storyboard + monologue sidecars (best-effort) and render tiles.
+    async function initStoryboardTimeline() {
+        const ctrl = getTimelineController();
+        if (!ctrl) return;
+        let storyboard = null;
+        let monologue = null;
+        try {
+            const [sbRes, moRes] = await Promise.all([
+                fetch(`../projects/${taskId}/storyboard_design_v1.json`, { cache: 'no-store' }).catch(() => null),
+                fetch(`../projects/${taskId}/segmented_monologue_design_v1.json`, { cache: 'no-store' }).catch(() => null),
+            ]);
+            if (sbRes && sbRes.ok) storyboard = await sbRes.json();
+            if (moRes && moRes.ok) monologue = await moRes.json();
+        } catch (e) {
+            console.warn('Timeline sidecar load failed (non-fatal):', e);
+        }
+        ctrl.render({ storyboard, monologue, taskId });
+        timelineModel = ctrl.model || [];
+        timelineLoaded = timelineModel.length > 0;
+
+        // Total-duration label.
+        const totalEl = document.getElementById('storyboard-total');
+        if (totalEl && window.ArtalorTimeline) {
+            totalEl.textContent = timelineLoaded
+                ? window.ArtalorTimeline.fmtDuration(ctrl.totalDuration)
+                : '';
+        }
+
+        // Quality dots (reuse the cached critic fetcher).
+        ctrl.decorateQuality(fetchCriticForAsset).catch(() => {});
+    }
+
+    // Which sub_video_<i> clips have real (non-placeholder) media yet?
+    function syncTimelineWithAssets(resultsData) {
+        const ctrl = timelineController;
+        if (!ctrl || !timelineLoaded) {
+            // Timeline not built yet (storyboard may have just appeared).
+            if (!timelineLoaded) initStoryboardTimeline();
+            return;
+        }
+        const structure = (resultsData && resultsData.structure) || {};
+        const ready = new Set();
+        for (const key of Object.keys(structure)) {
+            const m = /^sub_video_(\d+)$/.exec(key);
+            if (!m) continue;
+            const idx = parseInt(m[1], 10);
+            const files = structure[key] || [];
+            // Ready if the first-image thumbnail exists as a real asset.
+            const hasThumb = files.some(f =>
+                f && !f.is_placeholder && (f.item_key === 'image_first' || /image_first/.test(f.path || '')));
+            if (hasThumb) ready.add(idx);
+        }
+        ctrl.setReadyIndices(ready);
+        // Refresh quality dots too (verdicts change after regen/rerun).
+        ctrl.decorateQuality(fetchCriticForAsset).catch(() => {});
+    }
+
+    // A timeline tile was clicked. Prefer selecting the matching sub_video
+    // asset item (so the full existing inspector + version + regen flow works);
+    // fall back to previewing the sub-video clip directly. Then render the
+    // per-segment operations panel.
+    function onTimelineSelect(segment) {
+        if (!segment) return;
+        const idx = segment.subVideoIndex;
+        const gridId = `grid-category-sub_video_${idx}`;
+
+        // If the FINAL composite video is currently in the preview, treat the
+        // click as a scrubber jump: seek to this segment's cumulative start
+        // time and keep the composite in view (professional-tool feel), rather
+        // than switching to the isolated clip.
+        const previewingFinal = !!(selectedAsset && selectedAsset.isFinalVideo)
+            && currentPreviewElement
+            && (currentPreviewElement.tagName === 'VIDEO');
+        if (previewingFinal) {
+            try {
+                currentPreviewElement.currentTime = segment.startTime;
+                timelineSlider.value = segment.startTime;
+                updateTimeDisplay(currentPreviewElement);
+            } catch (_e) { /* ignore seek errors on not-yet-loaded media */ }
+            renderSegmentOpsPanel(segment);
+            if (timelineController) timelineController.setActiveByIndex(segment.index);
+            return;
+        }
+
+        // Try video item first (richest inspector), else image_first.
+        const grid = document.getElementById(gridId);
+        let targetItem = null;
+        if (grid) {
+            targetItem = grid.querySelector('.asset-item[data-slot-key$="_video"]:not(.placeholder)')
+                || grid.querySelector('.asset-item[data-slot-key$="_image_first"]:not(.placeholder)')
+                || grid.querySelector('.asset-item:not(.placeholder)');
+        }
+
+        if (targetItem && targetItem.dataset && targetItem.dataset.file) {
+            selectAsset(targetItem, targetItem.dataset.file, targetItem.dataset.type || 'video');
+        } else {
+            // No real asset yet — preview the clip path directly if present.
+            const clip = `${taskId}/sub_video_${idx}/video_v1.mp4`;
+            updatePreview(clip, 'video');
+        }
+
+        renderSegmentOpsPanel(segment);
+        // Reflect selection on the tile even when triggered externally.
+        if (timelineController) timelineController.setActiveByIndex(segment.index);
+    }
+
+    // Highlight the timeline tile that owns a given asset file path.
+    function highlightTimelineForFile(file) {
+        if (!timelineController || !file) return;
+        const m = /sub_video_(\d+)\//.exec(file);
+        if (!m) return;
+        const subIdx = parseInt(m[1], 10);
+        const seg = timelineModel.find(s => s.subVideoIndex === subIdx);
+        if (seg) timelineController.setActiveByIndex(seg.index);
+    }
+
+    // Drive the active timeline tile from the preview's playback position.
+    // - Final composite video: currentTime is the whole-video time.
+    // - A single sub_video clip: currentTime is clip-relative; add the
+    //   segment's start offset to get the whole-video time.
+    function syncTimelinePlayhead(file, mediaType, currentTime) {
+        if (!timelineController || !timelineLoaded || mediaType !== 'video') return;
+        if (!window.ArtalorTimeline) return;
+        const subMatch = /sub_video_(\d+)\//.exec(file || '');
+        if (subMatch) {
+            const subIdx = parseInt(subMatch[1], 10);
+            const seg = timelineModel.find(s => s.subVideoIndex === subIdx);
+            if (seg) {
+                // Playing one clip: the active tile is simply that segment.
+                timelineController.setActiveByIndex(seg.index);
+            }
+            return;
+        }
+        // Final / composite video: map whole-video time to a segment.
+        timelineController.setPlayheadTime(currentTime);
+    }
+
+    // Render the per-segment operations panel into #segment-ops-panel.
+    function renderSegmentOpsPanel(segment) {
+        const host = document.getElementById('segment-ops-panel');
+        if (!host || !segment) return;
+        const idx = segment.subVideoIndex;
+        const settings = segmentEditSettings[idx] || {};
+        const curTransition = settings.transition != null ? settings.transition : (segment.transition || '');
+        const curSubtitle = settings.subtitle != null ? settings.subtitle : true;
+        const curVolume = settings.volume != null ? settings.volume : 1.0;
+
+        // Transition options: keep the storyboard's own transition + common ones.
+        const baseTransitions = ['None', 'Cut', 'Fade', 'Dissolve', 'Slide', 'Wipe', 'Zoom'];
+        const opts = [...baseTransitions];
+        if (segment.transition && !opts.some(o => o.toLowerCase() === String(segment.transition).toLowerCase())) {
+            opts.unshift(segment.transition);
+        }
+        const optionsHtml = opts.map(o => {
+            const sel = String(o).toLowerCase() === String(curTransition).toLowerCase() ? ' selected' : '';
+            return `<option value="${escapeHtml(o)}"${sel}>${escapeHtml(o)}</option>`;
+        }).join('');
+
+        const narration = segment.narration || '';
+        const desc = segment.videoDescription || segment.firstImageDescription || '';
+        const dirty = !!(settings.transition != null || settings.subtitle != null || settings.volume != null);
+
+        host.innerHTML = `
+            <div class="sop-head">
+                <i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i>
+                Segment ${segment.index + 1} operations
+                ${dirty ? '<span class="sop-pending-badge"><i class="fas fa-circle"></i> pending rerun</span>' : ''}
+            </div>
+            <div class="sop-sub">Agent-driven edits for this storyboard segment. Regenerate applies text/description now; transition, subtitle &amp; volume apply on the next rerun.</div>
+
+            <div class="sop-field">
+                <label for="sop-narration"><i class="fas fa-quote-left" aria-hidden="true"></i> Narration</label>
+                <textarea id="sop-narration" rows="2" placeholder="Segment narration">${escapeHtml(narration)}</textarea>
+            </div>
+
+            <div class="sop-field">
+                <label for="sop-desc"><i class="fas fa-image" aria-hidden="true"></i> Scene description</label>
+                <textarea id="sop-desc" rows="2" placeholder="Scene / video description">${escapeHtml(desc)}</textarea>
+            </div>
+
+            <div class="sop-field">
+                <label for="sop-transition"><i class="fas fa-arrow-right-arrow-left" aria-hidden="true"></i> Transition (edit node)</label>
+                <select id="sop-transition">${optionsHtml}</select>
+            </div>
+
+            <div class="sop-row">
+                <label class="sop-toggle" for="sop-subtitle">
+                    <input type="checkbox" id="sop-subtitle"${curSubtitle ? ' checked' : ''}>
+                    <span><i class="fas fa-closed-captioning" aria-hidden="true"></i> Burn subtitle</span>
+                </label>
+            </div>
+
+            <div class="sop-field">
+                <label for="sop-volume"><i class="fas fa-volume-high" aria-hidden="true"></i> Voiceover volume</label>
+                <div class="sop-volume">
+                    <input type="range" id="sop-volume" min="0" max="2" step="0.05" value="${curVolume}">
+                    <span class="sop-volume-val" id="sop-volume-val">${Number(curVolume).toFixed(2)}</span>
+                </div>
+            </div>
+
+            <div class="sop-note">
+                <i class="fas fa-circle-info" aria-hidden="true"></i>
+                <span>Use <strong>Generate New Version</strong> below to regenerate this segment with the edited text now. Transition / subtitle / volume are saved for this segment and applied by the edit node on your next <strong>Rerun</strong>.</span>
+            </div>
+        `;
+        host.style.display = 'flex';
+
+        // Wire controls -> client-side per-segment settings (applied on rerun).
+        const transSel = host.querySelector('#sop-transition');
+        if (transSel) transSel.addEventListener('change', (e) => {
+            segmentEditSettings[idx] = { ...(segmentEditSettings[idx] || {}), transition: e.target.value };
+            renderSegmentOpsPanel(segment); // refresh dirty badge
+        });
+        const subChk = host.querySelector('#sop-subtitle');
+        if (subChk) subChk.addEventListener('change', (e) => {
+            segmentEditSettings[idx] = { ...(segmentEditSettings[idx] || {}), subtitle: e.target.checked };
+            renderSegmentOpsPanel(segment);
+        });
+        const vol = host.querySelector('#sop-volume');
+        const volVal = host.querySelector('#sop-volume-val');
+        if (vol) {
+            vol.addEventListener('input', (e) => {
+                if (volVal) volVal.textContent = Number(e.target.value).toFixed(2);
+            });
+            vol.addEventListener('change', (e) => {
+                segmentEditSettings[idx] = { ...(segmentEditSettings[idx] || {}), volume: parseFloat(e.target.value) };
+                renderSegmentOpsPanel(segment);
+            });
+        }
+        // Mirror edited narration/description into the existing editable text
+        // area so the regenerate flow (which reads .text-preview-segment-text)
+        // picks it up. Keep the classic editor as the source of truth.
+        const narrArea = host.querySelector('#sop-narration');
+        const descArea = host.querySelector('#sop-desc');
+        const syncEditable = () => {
+            const target = textPreviewContent.querySelector('.text-preview-segment-text');
+            if (target) {
+                // Prefer scene description for image/video regen prompt.
+                target.innerText = (descArea && descArea.value) || (narrArea && narrArea.value) || target.innerText;
+                isTextEdited = true;
+                regenerateBtn.disabled = false;
+                regenerateBtn.classList.add('active');
+            }
+        };
+        if (narrArea) narrArea.addEventListener('input', syncEditable);
+        if (descArea) descArea.addEventListener('input', syncEditable);
+    }
+
+    function hideSegmentOpsPanel() {
+        const host = document.getElementById('segment-ops-panel');
+        if (host) { host.style.display = 'none'; host.innerHTML = ''; }
     }
 
     let _lastAssetCount = -1;
     function handleProgressSnapshot(snap) {
         if (!snap) return;
         const status = snap.status;
-
         if (status === 'complete') {
             projectStatus.textContent = 'Complete';
             projectStatus.style.background = 'rgba(34, 197, 94, 0.2)';
@@ -461,6 +743,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Always render assets once on load so the grid is not blank pre-stream.
     refreshAssetsOnce();
+
+    // Build the storyboard timeline on load (defer until the timeline module is
+    // exposed on window; main.js is a deferred module, results.js a classic
+    // script, so window.ArtalorTimeline may not exist yet on first tick).
+    function bootStoryboardTimeline() {
+        if (window.ArtalorTimeline) {
+            initStoryboardTimeline();
+        } else {
+            document.addEventListener('artalor:progress-ready', () => initStoryboardTimeline(), { once: true });
+            setTimeout(() => { if (window.ArtalorTimeline && !timelineLoaded) initStoryboardTimeline(); }, 1500);
+        }
+    }
+    bootStoryboardTimeline();
 
     // Update assets in the workspace
     // This function handles data from data_version.json structure
@@ -1052,6 +1347,19 @@ document.addEventListener('DOMContentLoaded', () => {
             // Hide text preview for other media types
             textPreviewPanel.style.display = 'none';
         }
+
+        // Enhanced reviewer: if this asset belongs to a storyboard segment
+        // (sub_video_<i>), highlight the matching timeline tile and surface the
+        // per-segment operations panel. Otherwise hide the ops panel.
+        const segMatch = /sub_video_(\d+)\//.exec(file);
+        if (segMatch && timelineLoaded) {
+            const subIdx = parseInt(segMatch[1], 10);
+            const seg = timelineModel.find(s => s.subVideoIndex === subIdx);
+            highlightTimelineForFile(file);
+            if (seg) renderSegmentOpsPanel(seg);
+        } else {
+            hideSegmentOpsPanel();
+        }
     }
 
     function updatePreview(file, mediaType) {
@@ -1112,6 +1420,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     updateTimeDisplay(mediaElement);
                 }
+                // Playhead -> storyboard timeline active tile.
+                syncTimelinePlayhead(file, mediaType, mediaElement.currentTime);
             });
 
             mediaElement.addEventListener('play', () => {
@@ -3093,12 +3403,21 @@ document.addEventListener('DOMContentLoaded', () => {
         continueBtn.disabled = true;
         
         try {
-            // Call backend to re-run workflow based on dirty flags
+            // Call backend to re-run workflow based on dirty flags.
+            // Include any per-segment edit-node settings the user tweaked in the
+            // timeline ops panel (transition/subtitle/volume). The backend edit
+            // node consumes these when present; unknown fields are ignored, so
+            // this is a safe, additive hint (no backend change required).
+            const rerunBody = {};
+            if (Object.keys(segmentEditSettings).length > 0) {
+                rerunBody.segment_edits = segmentEditSettings;
+            }
             const response = await fetch(`/api/rerun/${taskId}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
-                }
+                },
+                body: JSON.stringify(rerunBody)
             });
             
             const result = await response.json();
