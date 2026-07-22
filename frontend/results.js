@@ -7,6 +7,18 @@
 // -----------------------------------------------------------------------------
 
 document.addEventListener('DOMContentLoaded', () => {
+    // XSS hardening: escape server/LLM-influenced strings before interpolating
+    // them into innerHTML. Prefer window.escapeHtml (js/escape.js) with a local
+    // fallback so this file is safe even without the module bundle.
+    const escapeHtml = (window.escapeHtml) || function (value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
     // Get DOM elements
     const loader = document.getElementById('loader');
     const modal = document.getElementById('fullscreen-modal');
@@ -161,10 +173,18 @@ document.addEventListener('DOMContentLoaded', () => {
             assetDetailsCollapsed = !assetDetailsCollapsed;
             textPreviewContent.classList.toggle('collapsed', assetDetailsCollapsed);
             if (assetDetailsToggle) assetDetailsToggle.classList.toggle('collapsed', assetDetailsCollapsed);
+            assetDetailsHeader.setAttribute('aria-expanded', String(!assetDetailsCollapsed));
             // Reset flex overrides from drag
             textPreviewContent.style.flex = '';
             workflowConfigPanel.style.flex = '';
             syncResizeHandle();
+        });
+        // Keyboard activation for the role=button header.
+        assetDetailsHeader.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                assetDetailsHeader.click();
+            }
         });
     }
 
@@ -175,10 +195,17 @@ document.addEventListener('DOMContentLoaded', () => {
             workflowConfigContent.classList.toggle('collapsed', workflowConfigCollapsed);
             workflowConfigPanel.classList.toggle('panel-collapsed', workflowConfigCollapsed);
             if (workflowConfigToggle) workflowConfigToggle.classList.toggle('collapsed', workflowConfigCollapsed);
+            workflowConfigToggleHeader.setAttribute('aria-expanded', String(!workflowConfigCollapsed));
             // Reset flex overrides from drag
             textPreviewContent.style.flex = '';
             workflowConfigPanel.style.flex = '';
             syncResizeHandle();
+        });
+        workflowConfigToggleHeader.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                workflowConfigToggleHeader.click();
+            }
         });
     }
 
@@ -234,37 +261,119 @@ document.addEventListener('DOMContentLoaded', () => {
             modal.style.display = 'none';
         }
     };
+    // Accessibility: Escape closes the fullscreen modal; Enter/Space activate
+    // the close affordance (it is a span with role=button).
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && modal.style.display && modal.style.display !== 'none') {
+            modal.style.display = 'none';
+        }
+    });
+    if (closeBtn) {
+        closeBtn.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                modal.style.display = 'none';
+            }
+        });
+    }
 
-    // Start polling for results
-    const pollResults = setInterval(async () => {
-        if (!polling) return;
+    // ------------------------------------------------------------------
+    // Real-time progress via SSE (replaces the old 3s /api/results +
+    // /api/status polling loop, the never-stopping /api/workflow-status
+    // loop, and the rerun/continue polling loops). We fetch assets once
+    // per progress tick (SSE only emits when something CHANGED) and fall
+    // back to polling automatically inside the transport if SSE fails.
+    // ------------------------------------------------------------------
 
+    async function refreshAssetsOnce() {
         try {
-            const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}`);
+            const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}`, { cache: 'no-store' });
             const resultsData = await resultsRes.json();
             updateAssets(resultsData);
-
-            const statusRes = await fetch(`/api/status/${taskId}${sourceParam}`);
-            const statusData = await statusRes.json();
-            
-            if (statusData.status === 'complete') {
-                polling = false;
-                clearInterval(pollResults);
-                projectStatus.textContent = 'Complete';
-                projectStatus.style.background = 'rgba(34, 197, 94, 0.2)';
-                projectStatus.style.color = '#22c55e';
-            } else {
-                projectStatus.textContent = 'Processing...';
-                projectStatus.style.background = 'rgba(251, 191, 36, 0.2)';
-                projectStatus.style.color = '#fbbf24';
-            }
         } catch (error) {
-            console.error('Polling error:', error);
+            console.error('Error refreshing assets:', error);
+        }
+    }
+
+    let _lastAssetCount = -1;
+    function handleProgressSnapshot(snap) {
+        if (!snap) return;
+        const status = snap.status;
+
+        if (status === 'complete') {
+            projectStatus.textContent = 'Complete';
+            projectStatus.style.background = 'rgba(34, 197, 94, 0.2)';
+            projectStatus.style.color = '#22c55e';
+        } else if (status === 'error') {
             projectStatus.textContent = 'Error';
             projectStatus.style.background = 'rgba(239, 68, 68, 0.2)';
             projectStatus.style.color = '#ef4444';
+        } else if (status === 'stopped') {
+            projectStatus.textContent = 'Stopped';
+            projectStatus.style.background = 'rgba(148, 163, 184, 0.2)';
+            projectStatus.style.color = '#94a3b8';
+        } else if (status === 'running') {
+            const label = snap.stage_label ? `Processing \u00b7 ${snap.stage_label}` : 'Processing\u2026';
+            projectStatus.textContent = label;
+            projectStatus.style.background = 'rgba(251, 191, 36, 0.2)';
+            projectStatus.style.color = '#fbbf24';
+        } else {
+            projectStatus.textContent = 'Idle';
+            projectStatus.style.background = 'rgba(148, 163, 184, 0.2)';
+            projectStatus.style.color = '#94a3b8';
         }
-    }, 3000);
+
+        // Workflow running state + footer buttons (formerly the never-stopping
+        // /api/workflow-status loop). Skip for showcase (always read-only).
+        const running = (status === 'running');
+        workflowRunning = running;
+        if (!isShowcaseProject) {
+            stopBtn.disabled = !running;
+            continueBtn.disabled = running;
+        }
+
+        // Refresh assets when the pipeline advanced or on any terminal state.
+        const count = Number.isFinite(snap.asset_count) ? snap.asset_count : -1;
+        if (count !== _lastAssetCount || status === 'complete' || status === 'error') {
+            _lastAssetCount = count;
+            refreshAssetsOnce();
+        }
+    }
+
+    function startProgressStream() {
+        if (window.ArtalorProgress) {
+            window.ArtalorProgress.start(taskId, {
+                sourceParam,
+                onProgress: handleProgressSnapshot,
+                onDone: (payload) => {
+                    handleProgressSnapshot(payload && payload.status ? payload : { status: 'idle' });
+                    refreshAssetsOnce();
+                },
+            });
+        } else {
+            // Extreme fallback: modules unavailable -> legacy single poll loop.
+            refreshAssetsOnce();
+            const legacyPoll = setInterval(async () => {
+                await refreshAssetsOnce();
+                try {
+                    const statusRes = await fetch(`/api/status/${taskId}${sourceParam}`);
+                    const statusData = await statusRes.json();
+                    handleProgressSnapshot({ status: statusData.status === 'complete' ? 'complete' : 'running' });
+                    if (statusData.status === 'complete') clearInterval(legacyPoll);
+                } catch (e) { /* keep trying */ }
+            }, 3000);
+        }
+    }
+
+    if (window.ArtalorProgress) {
+        startProgressStream();
+    } else {
+        document.addEventListener('artalor:progress-ready', startProgressStream, { once: true });
+        setTimeout(() => { if (!window.ArtalorProgress) startProgressStream(); }, 1500);
+    }
+
+    // Always render assets once on load so the grid is not blank pre-stream.
+    refreshAssetsOnce();
 
     // Update assets in the workspace
     // This function handles data from data_version.json structure
@@ -900,6 +1009,11 @@ document.addEventListener('DOMContentLoaded', () => {
             mediaElement.addEventListener('timeupdate', () => {
                 if (!isSeeking) {
                     timelineSlider.value = mediaElement.currentTime;
+                    timelineSlider.setAttribute('aria-valuenow', String(Math.round(mediaElement.currentTime)));
+                    if (isFinite(mediaElement.duration)) {
+                        timelineSlider.setAttribute('aria-valuetext',
+                            `${Math.round(mediaElement.currentTime)} of ${Math.round(mediaElement.duration)} seconds`);
+                    }
                     updateTimeDisplay(mediaElement);
                 }
             });
@@ -1557,7 +1671,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (data && data.segments) {
                 const segment = data.segments.find(s => s.segment_index === segmentIndex);
                 if (segment && segment.timing_notes) {
-                    timingInfo = `<div class="text-preview-segment-timing">⏱ ${segment.timing_notes}</div>`;
+                    timingInfo = `<div class="text-preview-segment-timing">⏱ ${escapeHtml(segment.timing_notes)}</div>`;
                 }
             }
         }
@@ -1565,8 +1679,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // 3. Display
         textPreviewContent.innerHTML = `
             <div class="text-preview-segment">
-                <div class="text-preview-segment-label">${filename}</div>
-                <div class="text-preview-segment-text">${text}</div>
+                <div class="text-preview-segment-label">${escapeHtml(filename)}</div>
+                <div class="text-preview-segment-text">${escapeHtml(text)}</div>
                 ${isFullStoryVoiceover ? '<div class="text-preview-segment-timing">If you edit this text, regenerate will use your edited narration. If you leave it unchanged, regenerate will automatically rewrite it to fit the story duration.</div>' : ''}
                 ${timingInfo}
             </div>
@@ -1604,10 +1718,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const moodKeywords = Array.isArray(data.mood_keywords) ? data.mood_keywords.join(', ') : data.mood_keywords;
             moodInfo = `
                 <div class="text-preview-mood-label">🎵 Mood Keywords (Reference)</div>
-                <div class="text-preview-segment-text" style="font-size: 0.9em; color: #aaa;">${moodKeywords}</div>
-                ${data.color_palette ? `<div class="text-preview-field"><strong>🎨 Color Palette:</strong> ${data.color_palette.join(', ')}</div>` : ''}
-                ${data.product_category ? `<div class="text-preview-field"><strong>📦 Category:</strong> ${data.product_category}</div>` : ''}
-                ${data.visual_style ? `<div class="text-preview-field"><strong>✨ Visual Style:</strong> ${data.visual_style}</div>` : ''}
+                <div class="text-preview-segment-text" style="font-size: 0.9em; color: #aaa;">${escapeHtml(moodKeywords)}</div>
+                ${data.color_palette ? `<div class="text-preview-field"><strong>🎨 Color Palette:</strong> ${escapeHtml(data.color_palette.join(', '))}</div>` : ''}
+                ${data.product_category ? `<div class="text-preview-field"><strong>📦 Category:</strong> ${escapeHtml(data.product_category)}</div>` : ''}
+                ${data.visual_style ? `<div class="text-preview-field"><strong>✨ Visual Style:</strong> ${escapeHtml(data.visual_style)}</div>` : ''}
             `;
         } else {
             moodInfo = '<div class="text-preview-mood-label" style="color: #666;">(No mood analysis data available)</div>';
@@ -1616,9 +1730,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // 3. Display Combined Content
         textPreviewContent.innerHTML = `
             <div class="text-preview-segment">
-                <div class="text-preview-segment-label">${filename}</div>
+                <div class="text-preview-segment-label">${escapeHtml(filename)}</div>
                 <div class="text-preview-image-type">Background Music</div>
-                <div class="text-preview-segment-text">${prompt}</div>
+                <div class="text-preview-segment-text">${escapeHtml(prompt)}</div>
                 ${moodInfo}
             </div>
         `;
@@ -1667,8 +1781,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // 2. Display
         textPreviewContent.innerHTML = `
             <div class="text-preview-segment">
-                <div class="text-preview-segment-label">${filename}</div>
-                <div class="text-preview-segment-text">${description}</div>
+                <div class="text-preview-segment-label">${escapeHtml(filename)}</div>
+                <div class="text-preview-segment-text">${escapeHtml(description)}</div>
             </div>
         `;
         
@@ -1699,8 +1813,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // 2. Display
         textPreviewContent.innerHTML = `
             <div class="text-preview-segment">
-                <div class="text-preview-segment-label">${filename}</div>
-                <div class="text-preview-segment-text">${description}</div>
+                <div class="text-preview-segment-label">${escapeHtml(filename)}</div>
+                <div class="text-preview-segment-text">${escapeHtml(description)}</div>
             </div>
         `;
         
@@ -1791,7 +1905,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // User-uploaded image — read-only, no regenerate
             textPreviewContent.innerHTML = `
                 <div class="text-preview-segment">
-                    <div class="text-preview-segment-label">${filename}</div>
+                    <div class="text-preview-segment-label">${escapeHtml(filename)}</div>
                     <div class="text-preview-segment-sublabel">User-uploaded character image</div>
                 </div>
             `;
@@ -1808,8 +1922,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // 2. Display editable prompt — same as showImageTextPreview
         textPreviewContent.innerHTML = `
             <div class="text-preview-segment">
-                <div class="text-preview-segment-label">${filename}</div>
-                <div class="text-preview-segment-text">${description}</div>
+                <div class="text-preview-segment-label">${escapeHtml(filename)}</div>
+                <div class="text-preview-segment-text">${escapeHtml(description)}</div>
             </div>
         `;
         
@@ -1832,7 +1946,7 @@ document.addEventListener('DOMContentLoaded', () => {
             contentSections += `
                 <div class="text-preview-segment">
                     <div class="text-preview-segment-label">User Requirement</div>
-                    <div class="text-preview-segment-text">${userRequirement}</div>
+                    <div class="text-preview-segment-text">${escapeHtml(userRequirement)}</div>
                 </div>
             `;
         }
@@ -1842,7 +1956,7 @@ document.addEventListener('DOMContentLoaded', () => {
             contentSections += `
                 <div class="text-preview-segment">
                     <div class="text-preview-segment-label">Image Description</div>
-                    <div class="text-preview-segment-text">${description.summary}</div>
+                    <div class="text-preview-segment-text">${escapeHtml(description.summary)}</div>
                 </div>
             `;
         }
@@ -1869,6 +1983,11 @@ document.addEventListener('DOMContentLoaded', () => {
         editableElements.forEach(element => {
             element.contentEditable = 'true';
             element.classList.add('editable');
+            // Accessibility: expose the editable region to assistive tech.
+            element.setAttribute('role', 'textbox');
+            element.setAttribute('aria-multiline', 'true');
+            element.setAttribute('aria-label', 'Editable prompt text');
+            if (!element.hasAttribute('tabindex')) element.setAttribute('tabindex', '0');
             
             element.addEventListener('input', () => {
                 if (!isTextEdited) {
@@ -2703,106 +2822,122 @@ document.addEventListener('DOMContentLoaded', () => {
                     regenerateBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Waiting for new version...';
                     console.log('✅ Regeneration started:', result);
                     
-                    // Poll for the regenerated asset
-                    let pollCount = 0;
-                    const maxPolls = 30; // Poll for up to 30 seconds (30 * 1 second)
-                    
+                    // Readiness is driven by the backend status + asset diff,
+                    // NOT a hard 30-poll cap. Long video nodes (>30s) must not
+                    // show a fake "Timeout". We detect success when the target
+                    // slot's path changes; we only give up if the backend
+                    // reports the workflow finished/idle/errored and still no
+                    // new asset appeared, or after a generous safety window.
+                    const REGEN_SAFETY_MS = 20 * 60 * 1000; // 20 min hard stop
+                    const REGEN_INTERVAL_MS = 1500;
+                    const regenStartTs = Date.now();
+                    let regenSettled = false;
+                    const targetSlotKey = slotKeyToRegenerate;
+                    const oldPath = fileToRegenerate;
+
+                    const finishRegen = (finalIcon, finalText, holdMs) => {
+                        if (regenSettled) return;
+                        regenSettled = true;
+                        clearInterval(pollInterval);
+                        regenerateBtn.innerHTML = `<i class="fas ${finalIcon}"></i> ${finalText}`;
+                        setTimeout(() => {
+                            regenerateBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Generate New Version';
+                            isTextEdited = false;
+                            const isFinal = selectedAsset && selectedAsset.isFinalVideo;
+                            if (isFinal) {
+                                regenerateBtn.disabled = false;
+                                regenerateBtn.classList.add('active');
+                            } else {
+                                regenerateBtn.disabled = true;
+                                regenerateBtn.classList.remove('active');
+                            }
+                        }, holdMs);
+                    };
+
+                    const findNewPath = (resultsData) => {
+                        const structure = resultsData.structure || {};
+                        for (const category in structure) {
+                            for (const asset of structure[category]) {
+                                const currentSlotKey = `${asset.group_key || category}_${asset.item_key || asset.name}`;
+                                if (currentSlotKey === targetSlotKey) {
+                                    return (asset.path !== oldPath) ? asset.path : null;
+                                }
+                            }
+                        }
+                        return null;
+                    };
+
+                    const applyNewVersion = (newPathFound, resultsData) => {
+                        clearCachedJsonData();
+                        updateAssets(resultsData);
+                        setTimeout(() => {
+                            const assetItems = document.querySelectorAll('.asset-item');
+                            let targetItem = null;
+                            for (const item of assetItems) {
+                                if (targetSlotKey && item.dataset.slotKey === targetSlotKey) {
+                                    targetItem = item;
+                                    break;
+                                }
+                            }
+                            if (targetItem) {
+                                selectAsset(targetItem, newPathFound, mediaTypeToRegenerate);
+                                console.log('Auto-refreshed to NEW version:', newPathFound);
+                            }
+                            finishRegen('fa-check', 'Complete!', 2000);
+                        }, 500);
+                    };
+
                     const checkAssetReady = async () => {
-                        pollCount++;
-                        
+                        if (regenSettled) return;
                         try {
-                            // Fetch latest results
-                            const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}${sourceParam ? '&' : '?'}t=${Date.now()}`);
+                            const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}${sourceParam ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
                             const resultsData = await resultsRes.json();
-                            const structure = resultsData.structure || {};
-                            
-                            // 关键修复：不再探测文件 HEAD，而是检查 slotKey 的路径是否变了
-                            const targetSlotKey = slotKeyToRegenerate;
-                            const oldPath = fileToRegenerate;
-                            let newPathFound = null;
-                            
-                            // 在新结构中寻找同一个 slotKey 对应的新路径
-                            for (const category in structure) {
-                                for (const asset of structure[category]) {
-                                    const currentSlotKey = `${asset.group_key || category}_${asset.item_key || asset.name}`;
-                                    if (currentSlotKey === targetSlotKey) {
-                                        if (asset.path !== oldPath) {
-                                            newPathFound = asset.path;
-                                        }
-                                        break;
+                            const newPathFound = findNewPath(resultsData);
+
+                            if (newPathFound) {
+                                applyNewVersion(newPathFound, resultsData);
+                                return;
+                            }
+
+                            // No new asset yet. Ask the backend whether the
+                            // regeneration workflow is still running. Only when
+                            // it has clearly stopped (complete/idle/error) AND no
+                            // new asset materialized do we surface a soft notice.
+                            let stillRunning = true;
+                            try {
+                                const progRes = await fetch(`/api/progress/${taskId}${sourceParam}`, { cache: 'no-store' });
+                                if (progRes.ok) {
+                                    const prog = await progRes.json();
+                                    stillRunning = (prog.status === 'running');
+                                    if (!stillRunning && (prog.status === 'error')) {
+                                        finishRegen('fa-exclamation-triangle', 'Failed', 3000);
+                                        return;
+                                    }
+                                    if (!stillRunning) {
+                                        // Backend idle/complete but slot path
+                                        // unchanged: re-fetch once more, then
+                                        // report a non-alarming "processing" hint.
+                                        const recheck = await fetch(`/api/results/${taskId}${sourceParam}${sourceParam ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
+                                        const recheckData = await recheck.json();
+                                        const p2 = findNewPath(recheckData);
+                                        if (p2) { applyNewVersion(p2, recheckData); return; }
+                                        finishRegen('fa-hourglass-half', 'Still processing…', 4000);
+                                        return;
                                     }
                                 }
-                                if (newPathFound) break;
-                            }
-                            
-                            if (newPathFound) {
-                                // 路径变了，说明新版本已就绪！
-                                clearInterval(pollInterval);
-                                
-                                clearCachedJsonData();
-                                updateAssets(resultsData);
-                                
-                                setTimeout(() => {
-                                    const assetItems = document.querySelectorAll('.asset-item');
-                                    let targetItem = null;
-                                    
-                                    for (const item of assetItems) {
-                                        if (targetSlotKey && item.dataset.slotKey === targetSlotKey) {
-                                            targetItem = item;
-                                            break;
-                                        }
-                                    }
-                                    
-                                    if (targetItem) {
-                                        selectAsset(targetItem, newPathFound, mediaTypeToRegenerate);
-                                        console.log('✅ Auto-refreshed to NEW version:', newPathFound);
-                                    }
-                                    
-                                    regenerateBtn.innerHTML = '<i class="fas fa-check"></i> Complete!';
-                                    setTimeout(() => {
-                                        regenerateBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Generate New Version';
-                                        isTextEdited = false;
-                                        // Keep button always enabled for final videos
-                                        const isFinal = selectedAsset && selectedAsset.isFinalVideo;
-                                        if (isFinal) {
-                                            regenerateBtn.disabled = false;
-                                            regenerateBtn.classList.add('active');
-                                        } else {
-                                            regenerateBtn.disabled = true;
-                                            regenerateBtn.classList.remove('active');
-                                        }
-                                    }, 2000);
-                                }, 500);
-                            } else if (pollCount >= maxPolls) {
-                                // Timeout - stop trying
-                                clearInterval(pollInterval);
-                                console.warn('⚠️ Polling timeout - regeneration may still be processing');
-                                regenerateBtn.innerHTML = '<i class="fas fa-clock"></i> Timeout';
-                                setTimeout(() => {
-                                    regenerateBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Generate New Version';
-                                    // Keep button always enabled for final videos
-                                    const isFinal = selectedAsset && selectedAsset.isFinalVideo;
-                                    if (isFinal) {
-                                        regenerateBtn.disabled = false;
-                                        regenerateBtn.classList.add('active');
-                                    } else {
-                                        regenerateBtn.disabled = true;
-                                        regenerateBtn.classList.remove('active');
-                                    }
-                                }, 3000);
-                            } else {
-                                // Continue polling
-                                console.log(`⏳ Polling attempt ${pollCount}/${maxPolls} - waiting for asset...`);
+                            } catch (e) { /* keep waiting */ }
+
+                            // Generous safety window so genuinely long nodes never
+                            // trigger a fake failure; only trips after 20 minutes.
+                            if (Date.now() - regenStartTs > REGEN_SAFETY_MS) {
+                                finishRegen('fa-hourglass-half', 'Still processing…', 4000);
                             }
                         } catch (pollError) {
-                            // Continue polling even if there's an error
-                            console.log(`⏳ Polling attempt ${pollCount}/${maxPolls} - asset not ready yet`);
+                            // transient error: keep waiting
                         }
                     };
-                    
-                    // Start polling every 1 second
-                    const pollInterval = setInterval(checkAssetReady, 1000);
-                    // Also check immediately
+
+                    const pollInterval = setInterval(checkAssetReady, REGEN_INTERVAL_MS);
                     checkAssetReady();
                     
                 } else {
@@ -2875,22 +3010,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 workflowRunning = false;
                 stopBtn.disabled = true;
                 
-                // Start polling for updated results
-                polling = true;
-                const rerunPollResults = setInterval(async () => {
-                    if (!polling) {
-                        clearInterval(rerunPollResults);
-                        return;
-                    }
-                    
-                    try {
-                        const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}`);
-                        const resultsData = await resultsRes.json();
-                        updateAssets(resultsData);
-                    } catch (error) {
-                        console.error('Error polling results:', error);
-                    }
-                }, 3000);
+                // Restart the SSE progress stream so the pipeline monitor and
+                // asset grid update in real time (replaces the old rerun poll).
+                workflowRunning = true;
+                if (window.ArtalorProgress) window.ArtalorProgress.reset();
+                startProgressStream();
             
             // Reset button after a short delay
             setTimeout(() => {
@@ -3011,22 +3135,10 @@ continueBtn.addEventListener('click', async () => {
             workflowRunning = true;
             stopBtn.disabled = false;
             
-            // Start polling for results
-            polling = true;
-            const continuePollResults = setInterval(async () => {
-                if (!polling) {
-                    clearInterval(continuePollResults);
-                    return;
-                }
-                
-                try {
-                    const resultsRes = await fetch(`/api/results/${taskId}${sourceParam}`);
-                    const resultsData = await resultsRes.json();
-                    updateAssets(resultsData);
-                } catch (error) {
-                    console.error('Error polling results:', error);
-                }
-            }, 3000);
+            // Restart the SSE progress stream (replaces the old continue poll).
+            workflowRunning = true;
+            if (window.ArtalorProgress) window.ArtalorProgress.reset();
+            startProgressStream();
             
             setTimeout(() => {
                 continueBtn.innerHTML = '<i class="fas fa-play"></i> Continue';
@@ -3179,44 +3291,25 @@ continueBtn.addEventListener('click', async () => {
         }
     }
     
-    // Poll workflow status to check if Continue button should be enabled
-    async function pollWorkflowStatus() {
+    // One-shot workflow-status check on load, only to seed the Continue
+    // button (a checkpoint may already exist). Ongoing running/stop/continue
+    // state is now pushed by the SSE progress stream, so there is NO
+    // always-on polling loop anymore.
+    async function checkInitialWorkflowStatus() {
+        if (isShowcaseProject) return;
         try {
             const response = await fetch(`/api/workflow-status/${taskId}${sourceParam}`);
-            if (response.ok) {
-                const status = await response.json();
-                
-                // Skip button updates for showcase projects (they should always be disabled)
-                if (!isShowcaseProject) {
-                    // Update button states based on workflow status
-                    stopBtn.disabled = !status.can_stop;
-                    continueBtn.disabled = !status.can_continue;
-                }
-                
-                // Update workflow state tracking
-                workflowRunning = status.running;
-                
-                // Update status bar UI
-                updateWorkflowStatusBar(status);
-                
-                // Track status changes for auto-refresh
-                if (lastWorkflowStatus !== status.status) {
-                    console.log(`📊 Workflow status changed: ${lastWorkflowStatus} → ${status.status}`);
-                    lastWorkflowStatus = status.status;
-                }
-                
-                console.log('📊 Workflow status:', status);
-            }
+            if (!response.ok) return;
+            const status = await response.json();
+            stopBtn.disabled = !status.can_stop;
+            continueBtn.disabled = !status.can_continue;
+            workflowRunning = !!status.running;
+            updateWorkflowStatusBar(status);
         } catch (error) {
-            console.error('Failed to poll workflow status:', error);
+            console.error('Failed to read initial workflow status:', error);
         }
     }
-    
-    // Poll workflow status every 3 seconds
-    setInterval(pollWorkflowStatus, 3000);
-    
-    // Initial status check
-    pollWorkflowStatus();
+    checkInitialWorkflowStatus();
 
     // Initialize
     projectStatus.textContent = 'Loading...';

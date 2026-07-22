@@ -6,6 +6,16 @@
 // See LICENSE.md for full terms.
 // -----------------------------------------------------------------------------
 
+// Accessibility: honor the OS "reduce motion" preference. When the user has
+// requested reduced motion we skip the animated particle field entirely (the
+// canvas is decorative) rather than running a full physics animation.
+var _prefersReducedMotion = window.matchMedia
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+if (_prefersReducedMotion) {
+    var _pjsEl = document.getElementById('particles-js');
+    if (_pjsEl) _pjsEl.style.display = 'none';
+} else {
 particlesJS('particles-js', {
   "particles": {
     "number": {
@@ -108,6 +118,7 @@ particlesJS('particles-js', {
   },
   "retina_detect": true
 });
+} // end else (reduced-motion guard)
 
 // Since canvas has pointer-events: none for scrolling, we need to manually
 // feed mouse position to particles.js for interactivity to work

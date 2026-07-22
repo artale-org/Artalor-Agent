@@ -88,6 +88,10 @@ class ApiKeysManager {
             // Load current keys into form
             this.loadKeysToForm();
             modal.style.display = 'flex';
+            // Accessibility: trap keyboard focus + wire Escape to close.
+            if (window.a11y && typeof window.a11y.trapFocus === 'function') {
+                this._releaseFocusTrap = window.a11y.trapFocus(modal, () => this.hideModal());
+            }
         }
     }
 
@@ -96,6 +100,10 @@ class ApiKeysManager {
         if (modal) {
             modal.style.display = 'none';
             this.hideStatus();
+            if (this._releaseFocusTrap) {
+                this._releaseFocusTrap();
+                this._releaseFocusTrap = null;
+            }
         }
     }
 

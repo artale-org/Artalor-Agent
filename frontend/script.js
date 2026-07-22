@@ -7,6 +7,19 @@
 // -----------------------------------------------------------------------------
 
 document.addEventListener('DOMContentLoaded', function() {
+    // XSS hardening: escape any server/user-influenced string before it is
+    // interpolated into an innerHTML template. Prefer window.escapeHtml (from
+    // js/escape.js) when available; fall back to a local implementation so
+    // this file works even without the module bundle.
+    const escapeHtml = (window.escapeHtml) || function (value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
     // Always start at the top of the home page. Without this, browsers may restore
     // scroll position (e.g. back/forward navigation) and make the Generate area
     // appear "missing" at first glance.
@@ -31,8 +44,12 @@ document.addEventListener('DOMContentLoaded', function() {
     // Workflow toggle
     document.querySelectorAll('.workflow-tab').forEach(tab => {
         tab.addEventListener('click', () => {
-            document.querySelectorAll('.workflow-tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.workflow-tab').forEach(t => {
+                t.classList.remove('active');
+                t.setAttribute('aria-selected', 'false');
+            });
             tab.classList.add('active');
+            tab.setAttribute('aria-selected', 'true');
             const wf = tab.dataset.workflow;
             adForm.style.display = wf === 'ad' ? '' : 'none';
             if (storyForm) storyForm.style.display = wf === 'story' ? '' : 'none';
@@ -222,7 +239,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         } catch (error) {
             statusDiv.textContent = 'An error occurred.';
-            resultDiv.innerHTML = `<p style="color: red;">${error.message}</p>`;
+            resultDiv.innerHTML = `<p style="color: red;">${escapeHtml(error.message)}</p>`;
         } finally {
             generateBtn.disabled = false;
         }
@@ -279,12 +296,12 @@ document.addEventListener('DOMContentLoaded', function() {
             const typeLabel = isStory ? 'Story' : 'Ad';
             const typeClass = isStory ? 'type-story' : 'type-ad';
             return `
-            <div class="project-card showcase-card" onclick="openProject('${project.id}', true)">
+            <div class="project-card showcase-card" onclick="openProject('${escapeHtml(project.id)}', true)">
                 ${project.final_video ? `
                     <div class="showcase-video-container">
                         <video 
                             class="showcase-video" 
-                            src="${project.final_video}" 
+                            src="${escapeHtml(project.final_video)}" 
                             muted 
                             loop 
                             playsinline
@@ -303,18 +320,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 `}
                 <div class="project-content">
                     <div class="project-header">
-                        <h4 class="project-title">${project.name}</h4>
-                        <span class="project-status ${project.status}">${project.status.replace('_', ' ')}</span>
+                        <h4 class="project-title">${escapeHtml(project.name)}</h4>
+                        <span class="project-status ${escapeHtml(project.status)}">${escapeHtml(String(project.status || '').replace('_', ' '))}</span>
                     </div>
-                    <p class="project-description">${project.description}</p>
+                    <p class="project-description">${escapeHtml(project.description)}</p>
                     <div class="project-meta">
                         <div class="project-date">
                             <i class="fas fa-clock"></i>
-                            ${project.modified}
+                            ${escapeHtml(project.modified)}
                         </div>
                         <div class="project-assets">
                             <i class="fas fa-layer-group"></i>
-                            ${project.asset_count} assets
+                            ${escapeHtml(project.asset_count)} assets
                         </div>
                     </div>
                 </div>
@@ -358,10 +375,10 @@ document.addEventListener('DOMContentLoaded', function() {
             const typeLabel = isStory ? 'Story' : 'Ad';
             const typeClass = isStory ? 'type-story' : 'type-ad';
             return `
-            <div class="project-card" onclick="openProject('${project.id}')">
+            <div class="project-card" onclick="openProject('${escapeHtml(project.id)}')">
                 ${project.thumbnail ? `
                     <div class="project-thumbnail">
-                        <img src="${project.thumbnail}" alt="${project.name}" loading="lazy" decoding="async" onload="this.classList.add('loaded')">
+                        <img src="${escapeHtml(project.thumbnail)}" alt="${escapeHtml(project.name)}" loading="lazy" decoding="async" onload="this.classList.add('loaded')">
                         <span class="project-type-badge ${typeClass}"><i class="fas ${typeIcon}"></i> ${typeLabel}</span>
                     </div>
                 ` : `
@@ -372,18 +389,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 `}
                 <div class="project-content">
                     <div class="project-header">
-                        <h4 class="project-title">${project.name}</h4>
-                        <span class="project-status ${project.status}">${project.status.replace('_', ' ')}</span>
+                        <h4 class="project-title">${escapeHtml(project.name)}</h4>
+                        <span class="project-status ${escapeHtml(project.status)}">${escapeHtml(String(project.status || '').replace('_', ' '))}</span>
                     </div>
-                    <p class="project-description">${project.description}</p>
+                    <p class="project-description">${escapeHtml(project.description)}</p>
                     <div class="project-meta">
                         <div class="project-date">
                             <i class="fas fa-clock"></i>
-                            ${project.modified}
+                            ${escapeHtml(project.modified)}
                         </div>
                         <div class="project-assets">
                             <i class="fas fa-layer-group"></i>
-                            ${project.asset_count} assets
+                            ${escapeHtml(project.asset_count)} assets
                         </div>
                     </div>
                 </div>
@@ -466,7 +483,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             } catch (error) {
                 statusDiv.textContent = 'An error occurred.';
-                resultDiv.innerHTML = `<p style="color: red;">${error.message}</p>`;
+                resultDiv.innerHTML = `<p style="color: red;">${escapeHtml(error.message)}</p>`;
             } finally {
                 generateStoryBtn.disabled = false;
             }
@@ -505,7 +522,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     const msg = `Default model mismatch. Refusing to continue.\n${errors.join('\n')}`;
                     console.error(msg);
                     statusDiv.textContent = 'Model config error.';
-                    resultDiv.innerHTML = `<p style="color: red; white-space: pre-wrap;">${msg}</p>`;
+                    resultDiv.innerHTML = `<p style="color: red; white-space: pre-wrap;">${escapeHtml(msg)}</p>`;
                     generateBtn.disabled = true;
                     generateBtn.dataset.defaultModelError = 'true';
                     generateBtn.dataset.defaultModelErrorMessage = msg;
