@@ -15,6 +15,7 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.analysis.reflection import reflect_and_improve
 
 
 class AdMonologueSpec(BaseModel):
@@ -202,7 +203,12 @@ Provide segments as a structured list with timing guidance.
 
 
 class AdSegmentedMonologueDesigner:
-    """Advertisement segmented monologue designer for multi-segment videos."""
+    """Advertisement segmented monologue designer for multi-segment videos.
+
+    v1: the generated segments are refined through a bounded, fail-safe
+    self-reflection loop (see ``reflection.py``) that critiques segment duration /
+    word-count allocation, narrative flow between segments and CTA coverage.
+    """
 
     INPUT_MAPPING = {
         'requirement': ['ad_requirement', 'requirement', 'brief'],
@@ -219,6 +225,8 @@ class AdSegmentedMonologueDesigner:
 
     segment_duration_ratio = [0.6, 0.8]
     word_per_second_ratio = [1.5, 2]
+
+    REFLECT_KIND = 'segmented_monologue'
 
     
     @classmethod
@@ -316,11 +324,28 @@ Segment {i+1}:
             if value is None:
                 mapped_inputs[key] = "Not provided"
         
-        # Use ChatNode's default run
-        result = node.chat_model.with_structured_output(node.output_structure).invoke(
-            node.prompt_template.format(**mapped_inputs)
+        # Use ChatNode's default run, wrapped in a bounded, fail-safe reflection loop.
+        structured_model = node.chat_model.with_structured_output(node.output_structure)
+
+        def generate(feedback):
+            """First pass (feedback=None) or reflective regeneration."""
+            base_prompt = node.prompt_template.format(**mapped_inputs)
+            if feedback:
+                base_prompt = f"{base_prompt}\n\nREVISION FEEDBACK:\n{feedback}"
+            result = structured_model.invoke(base_prompt)
+            return result.model_dump() if hasattr(result, 'model_dump') else result
+
+        reflect_context = (
+            f"Segments expected: {mapped_inputs.get('num_segments')}\n"
+            f"Selling points: {mapped_inputs.get('selling_points')}\n"
+            f"Segment guidance:\n{mapped_inputs.get('storyboard_segments')}"
         )
-        return result.model_dump() if hasattr(result, 'model_dump') else result
+        return reflect_and_improve(
+            kind=AdSegmentedMonologueDesigner.REFLECT_KIND,
+            generate=generate,
+            chat_model=node.chat_model,
+            context_text=reflect_context,
+        )
 
     @classmethod
     def _map_input(cls, inputs: dict, target_field: str) -> Optional[str]:
