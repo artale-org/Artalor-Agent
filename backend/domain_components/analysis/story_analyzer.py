@@ -172,9 +172,10 @@ class StoryAnalyzerTool(BaseTool):
             print(f"📖 [StoryAnalyzerTool] Starting story analysis...")
             print(f"📖 [StoryAnalyzerTool] Story content: {story_content[:100]}...")
             
-            # Create temporary node for analysis
+            # Create temporary node for analysis (reuse the single node impl; no cache writes)
             analyzer = StoryAnalyzer()
             node = analyzer.create_node("temp_story_analyzer", ".")
+            node.enable_cache = False
             
             # Execute analysis
             result = node.run({'story_content': story_content})

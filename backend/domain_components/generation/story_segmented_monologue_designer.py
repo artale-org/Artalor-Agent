@@ -7,6 +7,7 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.analysis.reflection import reflect_and_improve
 
 
 class StorySegmentSpec(BaseModel):
@@ -150,10 +151,31 @@ Segment {i + 1}:
             if value is None or value == "":
                 mapped_inputs[key] = "Not provided"
 
-        result = node.chat_model.with_structured_output(node.output_structure).invoke(
-            node.prompt_template.format(**mapped_inputs)
+        return StorySegmentedMonologueDesigner._run_with_reflection(node, mapped_inputs)
+
+    @staticmethod
+    def _run_with_reflection(node, mapped_inputs: dict):
+        """Bounded, fail-safe reflection loop around the segmented narration call."""
+        structured_model = node.chat_model.with_structured_output(node.output_structure)
+
+        def generate(feedback):
+            base_prompt = node.prompt_template.format(**mapped_inputs)
+            if feedback:
+                base_prompt = f"{base_prompt}\n\nREVISION FEEDBACK:\n{feedback}"
+            result = structured_model.invoke(base_prompt)
+            return result.model_dump() if hasattr(result, 'model_dump') else result
+
+        reflect_context = (
+            f"Segments expected: {mapped_inputs.get('num_segments')}\n"
+            f"Theme: {mapped_inputs.get('theme')}\n"
+            f"Segment guidance:\n{mapped_inputs.get('storyboard_segments')}"
         )
-        return result.model_dump() if hasattr(result, 'model_dump') else result
+        return reflect_and_improve(
+            kind='segmented_monologue',
+            generate=generate,
+            chat_model=node.chat_model,
+            context_text=reflect_context,
+        )
 
     @classmethod
     def _map_input(cls, inputs: dict, target_field: str) -> Optional[str]:

@@ -16,6 +16,7 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.analysis.reflection import reflect_and_improve
 
 # 1. Output data structure definition
 class StoryboardFrame(BaseModel):
@@ -180,15 +181,36 @@ class StoryboardDesigner:
             else:
                 scene_text = str(scene_descriptions)
             
-            # Call LLM with dynamic template
-            result = (dynamic_template | node.chat_model.with_structured_output(node.output_structure)).invoke({
+            # Call LLM with dynamic template, wrapped in a bounded, fail-safe reflection loop.
+            structured_model = node.chat_model.with_structured_output(node.output_structure)
+            prompt_inputs = {
                 'story_content': story_content or 'Not provided',
                 'scene_descriptions': scene_text,
                 'visual_style': visual_style or 'Not specified'
-            })
-            
-            # Output mapping processing  
-            output = cls._map_output(result.model_dump())
+            }
+
+            def generate(feedback):
+                inputs_for_call = dict(prompt_inputs)
+                if feedback:
+                    inputs_for_call['visual_style'] = (
+                        f"{inputs_for_call['visual_style']}\n\nREVISION FEEDBACK:\n{feedback}"
+                    )
+                result = (dynamic_template | structured_model).invoke(inputs_for_call)
+                return result.model_dump() if hasattr(result, 'model_dump') else result
+
+            result = reflect_and_improve(
+                kind='storyboard_design',
+                generate=generate,
+                chat_model=node.chat_model,
+                context_text=(
+                    f"Story: {story_content}\n"
+                    f"Scenes:\n{scene_text}\n"
+                    f"Target ~{target_duration}s"
+                ),
+            )
+
+            # Output mapping processing
+            output = cls._map_output(result)
             return output
         
         node.run = custom_run
@@ -262,9 +284,10 @@ class StoryboardDesignerTool(BaseTool):
                 'visual_style': visual_style or "Create freely based on story content"
             }
             
-            # Create temporary node for storyboard design
+            # Create temporary node for storyboard design (reuse single node impl; no cache writes)
             designer = StoryboardDesigner()
             node = designer.create_node("temp_storyboard_designer", ".")
+            node.enable_cache = False
             
             # Execute storyboard design
             result = node.run(input_data)

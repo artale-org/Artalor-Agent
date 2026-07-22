@@ -306,9 +306,10 @@ class AdScriptWriterTool(BaseTool):
                 'color_palette': color_palette or "Not specified"
             }
             
-            # Create temporary node for script writing
+            # Create temporary node for script writing (reuse single node impl; no cache writes)
             writer = AdScriptWriter()
             node = writer.create_node("temp_script_writer", ".")
+            node.enable_cache = False
             
             # Execute script writing
             result = node.run(input_data)
