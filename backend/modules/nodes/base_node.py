@@ -9,6 +9,7 @@
 # refactored_architecture/1_infrastructure/nodes/base_node.py
 import os
 import json
+import hashlib
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional, List
 from modules.utils.data_version_manager import DataVersionManager
@@ -160,21 +161,135 @@ class BaseNode(ABC):
     
     # ========== Cache and file management helper methods ==========
     
-    def should_use_cache(self, cache_path: str, force_regenerate: bool = False) -> bool:
+    def should_use_cache(
+        self,
+        cache_path: str,
+        force_regenerate: bool = False,
+        cache_key: Optional[str] = None,
+    ) -> bool:
         """
-        Determine whether cache should be used
-        
+        Determine whether cache should be used.
+
         Args:
             cache_path: Path to cached file
             force_regenerate: If True, force regeneration even if cache exists (for fine-grained execution)
-        
+            cache_key: Optional content-hash of the resolved inputs (from
+                :meth:`compute_cache_key`). When provided, cache validity depends
+                on this key matching the stored ``.cachekey`` sidecar so an input
+                change invalidates the cache. When omitted, behaviour is the
+                original file-existence check.
+
         Returns:
             True - Use cache (skip execution)
             False - Don't use cache (execute node)
+
+        Content-hash caching (W4 / Direction E):
+            The original implementation only checked *file existence*, so editing
+            an upstream field (prompt / swapped input image) did NOT invalidate a
+            downstream cached output. Passing a ``cache_key`` (hash of params +
+            prompt + upstream input-file content hashes) makes the cache depend on
+            the resolved inputs, stored in a ``.cachekey`` sidecar next to output.
+
+        Backward compatibility:
+            - ``cache_key is None`` -> pure file-existence (unchanged).
+            - ``cache_key`` given but no sidecar exists -> treat as HIT (legacy
+              output predates content hashing).
+            - ``cache_key`` given and sidecar differs -> STALE (regenerate).
         """
         if self._force_execute or force_regenerate:
             return False  # Force execution, don't use cache
-        return os.path.exists(cache_path)  # Use cache if it exists
+        if not os.path.exists(cache_path):
+            return False  # Nothing cached yet
+        if cache_key is None:
+            return True  # Legacy behaviour: file exists -> use it
+        stored = self.read_cache_key(cache_path)
+        if stored is None:
+            # No sidecar for a pre-existing output: stay backward-compatible and
+            # accept the cache rather than forcing a needless regeneration.
+            return True
+        return stored == cache_key
+
+    # --- Content-hash cache helpers (W4 / Direction E) -----------------------
+
+    @staticmethod
+    def _hash_file(path: str) -> str:
+        """Return a short content hash for a file, or a marker if unavailable."""
+        try:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            return h.hexdigest()[:16]
+        except Exception:
+            # Missing/unreadable file: encode (name, mtime) so a later appearance
+            # still changes the key without raising.
+            try:
+                mtime = os.path.getmtime(path)
+            except Exception:
+                mtime = None
+            return f"nofile:{os.path.basename(str(path))}:{mtime}"
+
+    def compute_cache_key(
+        self,
+        params: Optional[Dict[str, Any]] = None,
+        prompt: Optional[str] = None,
+        upstream_files: Optional[List[str]] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Compute a stable content-hash key for a node's resolved inputs.
+
+        Combines ``params`` (private ``_`` keys ignored), ``prompt``,
+        ``upstream_files`` (folded in by *content hash* so an edited upstream
+        asset invalidates this node), and any ``extra`` discriminators. Returns a
+        hex digest for :meth:`write_cache_key` / :meth:`should_use_cache`.
+        """
+        payload: Dict[str, Any] = {}
+        if params is not None:
+            payload["params"] = {
+                k: v for k, v in sorted(params.items())
+                if not str(k).startswith("_")
+            }
+        if prompt is not None:
+            payload["prompt"] = prompt
+        if upstream_files:
+            payload["upstream"] = {
+                os.path.basename(str(p)): self._hash_file(p)
+                for p in upstream_files if p
+            }
+        if extra:
+            payload["extra"] = extra
+
+        try:
+            blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+        except Exception:
+            blob = repr(payload)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def get_cachekey_path(cache_path: str) -> str:
+        """Return the sidecar path storing the content-hash for ``cache_path``."""
+        return f"{cache_path}.cachekey"
+
+    def write_cache_key(self, cache_path: str, cache_key: str) -> None:
+        """Persist ``cache_key`` in a sidecar next to ``cache_path`` (non-fatal on error)."""
+        if not cache_path or not cache_key:
+            return
+        try:
+            with open(self.get_cachekey_path(cache_path), "w", encoding="utf-8") as f:
+                f.write(cache_key)
+        except Exception as e:
+            print(f"⚠️ [{self.name}] Failed to write cache key for {os.path.basename(cache_path)}: {e}")
+
+    def read_cache_key(self, cache_path: str) -> Optional[str]:
+        """Read the stored content-hash sidecar for ``cache_path`` (or ``None``)."""
+        sidecar = self.get_cachekey_path(cache_path)
+        if os.path.exists(sidecar):
+            try:
+                with open(sidecar, "r", encoding="utf-8") as f:
+                    return f.read().strip()
+            except Exception:
+                return None
+        return None
     
     def prepare_output_path(self, intended_path: str) -> str:
         """
