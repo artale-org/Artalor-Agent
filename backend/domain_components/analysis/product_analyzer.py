@@ -20,6 +20,10 @@ import mimetypes
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
 from domain_components.analysis.reflection import reflect_and_improve
+from domain_components.prompts.text_prompts import (
+    PRODUCT_ANALYSIS_TEMPLATE,
+    build_product_image_analysis_instruction,
+)
 
 # 1. Output data structure definition
 class ProductFeature(BaseModel):
@@ -36,56 +40,9 @@ class ProductAnalysisResult(BaseModel):
     target_audience: str = Field(description="Target audience")
     selling_points: List[str] = Field(description="Selling points")
 
-# 2. Prompt template definition
-PRODUCT_ANALYSIS_TEMPLATE = ChatPromptTemplate.from_template("""
-You are a professional product analyst and marketing expert. Please carefully analyze the provided product requirement description and provide detailed product analysis for advertisement creation.
-
-Product requirement description:
-{requirement}
-
-Please conduct the following analysis:
-
-1. **Product Category Identification**: Determine the specific category and market positioning of the product
-2. **Visual Style Analysis**: Analyze the overall visual style of the product (modern, classic, minimalist, luxury, etc.)
-3. **Key Feature Extraction**: Identify the main visual features and unique selling points
-   - Design characteristics
-   - Material texture
-   - Color coordination
-   - Craftsmanship details
-4. **Color Analysis**: Infer the main colors and color schemes of the product
-5. **Emotional Keywords**: Summarize the emotions and atmosphere conveyed by the product (warm, elegant, energetic, etc.)
-6. **Target Audience**: Analyze the target consumer group of the product
-7. **Selling Points**: Summarize the core selling points and competitive advantages of the product
-
-Requirements:
-- Analysis should be specific and detailed, facilitating subsequent advertisement creative design
-- Focus on visualizable features to guide image and video generation
-- Emotional keywords should accurately reflect product character
-- Selling points should highlight the unique value of the product
-""")
-
-# Instruction used when an actual product image is available. The requirement
-# text is interpolated and the image(s) are attached as multimodal content parts
-# (mirrors image_understander.py so analysis is grounded in the REAL product).
-_IMAGE_ANALYSIS_INSTRUCTION = (
-    "You are a professional product analyst and marketing expert. Analyze the "
-    "ACTUAL product shown in the attached image(s) together with the requirement "
-    "text below, and produce a detailed product analysis for advertisement "
-    "creation. Ground every observation in what is actually visible in the image "
-    "(shape, materials, colors, branding, distinctive features) rather than "
-    "guessing from the text alone.\n\n"
-    "Product requirement description:\n{requirement}\n\n"
-    "Provide:\n"
-    "1. Product category & market positioning (from the image)\n"
-    "2. Visual style (modern / classic / minimalist / luxury, etc.)\n"
-    "3. Key features with a visual_importance score 1-10 each (design, material, "
-    "color, craftsmanship details you can actually see)\n"
-    "4. Color palette (the real dominant colors of the product)\n"
-    "5. Emotional keywords the product conveys\n"
-    "6. Target audience\n"
-    "7. Core selling points and competitive advantages\n\n"
-    "Return structured JSON matching the schema."
-)
+# 2. Prompt templates are centralized in domain_components.prompts.text_prompts.
+#    ``PRODUCT_ANALYSIS_TEMPLATE`` (text-only) and
+#    ``build_product_image_analysis_instruction`` (multimodal) are imported above.
 
 
 # 3. Business component class
@@ -194,7 +151,7 @@ class ProductAnalyzer:
             text = PRODUCT_ANALYSIS_TEMPLATE.format(requirement=requirement)
             return HumanMessage(content=text)
 
-        instruction = _IMAGE_ANALYSIS_INSTRUCTION.format(requirement=requirement)
+        instruction = build_product_image_analysis_instruction(requirement)
         content_parts = [{'type': 'text', 'text': instruction}]
         for img_path in image_paths:
             mime, _ = mimetypes.guess_type(img_path)

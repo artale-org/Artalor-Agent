@@ -16,6 +16,7 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.prompts.text_prompts import STORY_ANALYSIS_TEMPLATE
 
 # 1. Output data structure definition
 class SceneDescription(BaseModel):
@@ -32,31 +33,8 @@ class StoryAnalysisResult(BaseModel):
     scene_descriptions: List[SceneDescription] = Field(description="Scene descriptions list")
     visual_style_suggestion: str = Field(description="Visual style suggestion")
 
-# 2. Prompt template definition
-STORY_ANALYSIS_TEMPLATE = ChatPromptTemplate.from_template("""
-You are a professional story analyst and visual director. Please carefully analyze the story content below and provide detailed scene breakdown for video production.
-
-Story content:
-{story_content}
-
-Please analyze according to the following requirements:
-
-1. **Story Theme Analysis**: Extract the core theme and deeper meaning of the story
-2. **Story Structure Analysis**: Analyze the story's dramatic structure (setup, confrontation, resolution)
-3. **Protagonist Identification**: Identify the main character/protagonist by name (e.g., "Altman", "Sarah") or brief description if no name given (e.g., "young traveler", "brave knight")
-4. **Scene Breakdown**: Break the story into 3-8 key scenes, each including:
-   - Scene summary (concise description of scene content)
-   - Key visual elements (characters, objects, environment, etc.)
-   - Emotional tone (cheerful, tense, touching, etc.)
-   - Estimated duration (several seconds to tens of seconds)
-5. **Visual Style Suggestion**: Suggest appropriate visual presentation style based on story characteristics
-
-Requirements:
-- Scene breakdown should be logically clear with natural transitions
-- Key visual elements should be specific and clear for image generation
-- Emotional tone should accurately reflect story atmosphere
-- Overall analysis should provide clear guidance for subsequent storyboard design and image generation
-""")
+# 2. Prompt template is centralized in domain_components.prompts.text_prompts
+#    (imported above as ``STORY_ANALYSIS_TEMPLATE``).
 
 # 3. Business component class
 class StoryAnalyzer:

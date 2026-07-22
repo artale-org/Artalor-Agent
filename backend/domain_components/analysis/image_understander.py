@@ -21,6 +21,10 @@ from datetime import datetime
 # Reuse infrastructure layer ChatNode
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../'))
 from modules.nodes.chat_node import ChatNode
+from domain_components.prompts.text_prompts import (
+    IMAGE_UNDERSTANDING_TEMPLATE,
+    build_image_understanding_instruction,
+)
 
 
 class ImageDescription(BaseModel):
@@ -47,66 +51,8 @@ class ImageUnderstandingResult(BaseModel):
     descriptions: List[ImageDescription] = Field(description="Per-image description results")
 
 
-IMAGE_UNDERSTANDING_TEMPLATE = ChatPromptTemplate.from_template(
-    """
-You are a professional product image analyst. Your task is to analyze reference images in EXTREME DETAIL to ensure generated content maintains PERFECT PRODUCT CONSISTENCY.
-
-Input:
-- Reference image path list: {reference_image_path}
-
-**CRITICAL MISSION**: Extract complete product characteristics so that AI-generated images will have IDENTICAL product appearance.
-
-For each product image, provide:
-
-1. **Summary**: Overall description of what's in the image
-
-2. **Product Category**: What type of product is this? (e.g., luxury handbag, beverage bottle, smartphone)
-
-3. **Brand Info**: 
-   - Brand name if visible
-   - Logo design, position, and appearance
-   - Any brand-related text or symbols
-
-4. **Shape & Structure** (CRITICAL for consistency):
-   - Overall shape (rectangular, cylindrical, curved, etc.)
-   - Structural elements (handles, caps, buttons, pockets, etc.)
-   - Proportions and dimensions relationship between parts
-   - Any distinctive silhouette features
-
-5. **Color Scheme** (CRITICAL for consistency):
-   - Primary color(s) with specific shades
-   - Secondary colors
-   - Color distribution and patterns
-   - Finish (glossy, matte, metallic, etc.)
-
-6. **Material & Texture**:
-   - Material type (leather, plastic, metal, glass, fabric, etc.)
-   - Texture appearance (smooth, textured, woven, embossed, etc.)
-   - Surface finish quality
-
-7. **Distinctive Features** (MOST CRITICAL for identification):
-   - Unique design elements that make this product recognizable
-   - Logo placement and style
-   - Patterns, prints, or decorative elements
-   - Hardware details (zippers, clasps, buttons)
-   - Labels, text, or graphics on the product
-   - Any signature design traits
-
-8. **Size & Proportion**:
-   - Relative size of different parts
-   - Proportion relationships
-   - Scale indicators if present
-
-9. **Key Elements**: Any other visual elements in the scene
-
-**Requirements**:
-- Be EXTREMELY detailed and specific - this information will be used to maintain product consistency across all generated images
-- Use precise, descriptive language
-- Focus on features that make the product uniquely identifiable
-- Return structured JSON following the schema
-- If multiple images, analyze each separately and maintain list order
-"""
-)
+# Prompt template is centralized in domain_components.prompts.text_prompts
+# (imported above as ``IMAGE_UNDERSTANDING_TEMPLATE``).
 
 
 class ReferenceImageDescriber:
@@ -135,21 +81,7 @@ class ReferenceImageDescriber:
                 return {'descriptions': []}
 
             # Build multimodal message: instruction text + image content parts
-            instruction = (
-                "You are a professional product image analyst. Analyze the following product images in EXTREME DETAIL "
-                "to extract complete product characteristics. For each image, provide:\n"
-                "- Overall summary\n"
-                "- Product category\n"
-                "- Brand information (name, logo, text)\n"
-                "- Shape & structure (CRITICAL: overall shape, structural elements, proportions)\n"
-                "- Color scheme (CRITICAL: primary/secondary colors, patterns, finish)\n"
-                "- Material & texture (type, appearance, finish)\n"
-                "- Distinctive features (MOST CRITICAL: unique design elements, logo placement, patterns, hardware, signature traits)\n"
-                "- Size & proportion (relative sizes, relationships)\n"
-                "- Other key elements\n\n"
-                "Be EXTREMELY detailed and specific - this information ensures generated images maintain PERFECT product consistency. "
-                "Return structured JSON matching the schema. Keep list order same as input order."
-            )
+            instruction = build_image_understanding_instruction()
 
             content_parts = [{
                 'type': 'text',
