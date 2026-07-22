@@ -2955,3 +2955,57 @@ html.reduced-motion #particles-js { display: none !important; }
     .hero-badges { margin-top: -8px; }
     .file-preview-thumb { width: 44px; height: 44px; }
 }
+
+/* =====================================================================
+   Editor polish — W4 (v4-ui)
+   Small, non-destructive refinements to the two-panel workspace: a
+   softer preview backdrop, clearer selected asset ring, tidier
+   category headers and a refined empty/placeholder state. No layout
+   changes — the existing structure and a11y hooks are preserved.
+   ===================================================================== */
+
+/* Softer, professional preview backdrop (still dark so media pops). */
+.preview-container {
+    background:
+        radial-gradient(ellipse at center, #1b1b22 0%, #0a0a0d 100%);
+}
+.preview-placeholder i { color: #4b5563; opacity: 0.9; }
+.preview-placeholder p { color: #7c8291; font-size: 14px; margin: 0; }
+
+/* Selected asset: brand ring + subtle glow so the current item is obvious. */
+.asset-item.selected {
+    border: 2px solid #8b5cf6;
+    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.25), 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+/* Asset thumbnails: gentle inner border for definition on dark bg. */
+.asset-item {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+/* Category header: brand accent bar on hover for a more crafted feel. */
+.category-header {
+    border-left: 3px solid transparent;
+}
+.asset-category:not(#output-category) .category-header:hover {
+    border-left-color: #8b5cf6;
+}
+
+/* Assets panel scrollbar (webkit) — thin + on-brand. */
+.assets-content::-webkit-scrollbar,
+.text-preview-content::-webkit-scrollbar { width: 8px; }
+.assets-content::-webkit-scrollbar-thumb,
+.text-preview-content::-webkit-scrollbar-thumb {
+    background: #3a3a44;
+    border-radius: 999px;
+}
+.assets-content::-webkit-scrollbar-thumb:hover,
+.text-preview-content::-webkit-scrollbar-thumb:hover { background: #4a4a56; }
+
+/* Panel header icons pick up the brand tint. */
+.panel-header h3 i { color: #a78bfa; }
+
+/* Regenerate CTA reads clearly as the action once enabled. */
+.btn-regenerate.active {
+    box-shadow: 0 4px 14px rgba(139, 92, 246, 0.3);
+}
