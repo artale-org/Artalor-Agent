@@ -43,7 +43,12 @@ from .deterministic_validators import (
     validate_image_file,
     validate_video_file,
 )
-from .vlm_critic import SemanticCritique, score_image_consistency, score_prompt_alignment
+from .vlm_critic import (
+    SemanticCritique,
+    score_image_consistency,
+    score_prompt_alignment,
+    score_video_quality,
+)
 
 logger = logging.getLogger("artalor.critics.gate")
 
@@ -296,20 +301,31 @@ def evaluate_video_asset(
     *,
     requested_duration: Optional[float] = None,
     require_audio: bool = False,
+    scene_description: Optional[str] = None,
+    run_semantic: bool = True,
     attempt: int = 0,
     max_regenerate: int = DEFAULT_MAX_REGENERATE,
     persist: bool = True,
 ) -> QualityDecision:
     """Evaluate a single generated video clip and decide pass / regenerate.
 
-    Video critique is deterministic-only (duration, frame count, first-frame not
-    black, optional audio presence) — semantic video scoring is intentionally
-    out of scope to keep LLM usage economical. Writes scores into metadata.
+    Runs Layer 1 (deterministic: duration, frame count, first-frame not black,
+    optional audio) **always**; then, only when Layer 1 passes and
+    ``run_semantic`` is ``True``, runs a single economical Layer 2 semantic
+    judge on the whole clip via :func:`score_video_quality` (Qwen3-VL samples the
+    video frames itself). This keeps the deterministic checks as the cheap first
+    gate and adds one VLM call per clip per attempt. The regenerate cap still
+    governs termination. Writes the combined scores into the clip's metadata.
 
     Args:
         video_path: Path to the generated video clip.
         requested_duration: Expected duration in seconds, if known.
         require_audio: Whether a missing audio track should fail this clip.
+        scene_description: The scene/motion description the clip should depict.
+            When ``None``, it is best-effort read from the clip's metadata
+            sidecar (so callers that cannot pass it still get semantic judging);
+            an empty result still runs a generic clip-quality check.
+        run_semantic: Whether to run the (VLM) semantic video judge.
         attempt: Current regenerate attempt counter for the video stage.
         max_regenerate: Regenerate cap in force.
         persist: Whether to write scores into the asset metadata sidecar.
@@ -326,13 +342,34 @@ def evaluate_video_asset(
         )
         decision.details.append({"validator": det.to_dict()})
         decision.reasons.extend(det.reasons)
+
+        semantic_failed = False
+        if det.passed and run_semantic:
+            description = scene_description
+            if description is None:
+                description = _read_scene_description(video_path)
+            quality = score_video_quality(video_path, description)
+            decision.details.append({"video_quality": quality.to_dict()})
+            decision.scores["video_quality"] = round(float(quality.score), 4)
+            if not quality.degraded and not quality.passed:
+                semantic_failed = True
+                if quality.reason:
+                    decision.reasons.append(f"video_quality: {quality.reason}")
+                _append_critique(
+                    decision,
+                    quality.critique
+                    or "Regenerate the clip to remove artifacts and better match the scene.",
+                )
+
         if not det.passed:
             _append_critique(
                 decision,
                 "Regenerate the video clip so it decodes cleanly, has the requested "
                 "duration and a non-black opening frame.",
             )
-        _finalize(decision, det.passed, det)
+
+        asset_ok = det.passed and not semantic_failed
+        _finalize(decision, asset_ok, det)
     except Exception as exc:  # fail-safe
         logger.warning("quality_gate.evaluate_video_asset failed (fail-safe pass): %s", exc)
         decision.passed = True
@@ -404,6 +441,40 @@ def evaluate_final_video(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+def _read_scene_description(video_path: Optional[str]) -> Optional[str]:
+    """Best-effort read of a scene/motion description from the clip's sidecar.
+
+    Looks at the ``{video}.json`` metadata sidecar (written by
+    ``BaseNode.save_asset_metadata``) for a plausible description field so
+    semantic video judging works even when the caller cannot pass the storyboard
+    text directly. Fail-safe: returns ``None`` on any problem.
+    """
+    if not video_path:
+        return None
+    base, _ = os.path.splitext(video_path)
+    meta_path = f"{base}.json"
+    try:
+        if not os.path.exists(meta_path):
+            return None
+        with open(meta_path, "r", encoding="utf-8") as handle:
+            meta = json.load(handle)
+        if not isinstance(meta, dict):
+            return None
+        for key in (
+            "video_description",
+            "scene_description",
+            "description",
+            "prompt",
+            "storyboard_description",
+        ):
+            value = meta.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    except Exception:  # pragma: no cover - defensive
+        return None
+    return None
+
 
 def _append_critique(decision: QualityDecision, text: str) -> None:
     """Append a critique fragment to the decision, de-duplicating whitespace."""

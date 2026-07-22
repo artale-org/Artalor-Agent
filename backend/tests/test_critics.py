@@ -207,13 +207,23 @@ def test_gate_cap_config() -> None:
 
 
 def test_vlm_failsafe(tmp: str) -> None:
-    """Without a real model/key, the VLM critic must degrade to a neutral pass."""
+    """Without a reachable judge, the VLM critic must degrade to a neutral pass.
+
+    The Layer 2 critics now call a Replicate VLM judge. To test the fail-safe
+    contract deterministically (offline / regardless of env), we set the
+    ``ARTALOR_DISABLE_VLM_JUDGE`` kill-switch so the backend returns None and the
+    critic degrades to a neutral pass instead of making a network call.
+    """
     normal = os.path.join(tmp, "vlm.png")
     _make_normal_png(normal)
-    # Provide a product description so the code path proceeds to the model call;
-    # with no reachable model it degrades to a neutral pass (never raises).
-    crit = score_image_consistency(normal, {"product_category": "bottle", "color_scheme": "blue"})
+    os.environ["ARTALOR_DISABLE_VLM_JUDGE"] = "1"
+    try:
+        # With no reachable judge the critic degrades to a neutral pass (never raises).
+        crit = score_image_consistency(normal, {"product_category": "bottle", "color_scheme": "blue"})
+    finally:
+        os.environ.pop("ARTALOR_DISABLE_VLM_JUDGE", None)
     assert crit.passed, crit.to_dict()  # neutral pass
+    assert crit.degraded, crit.to_dict()
     print("  [ok] VLM critic fail-safe degrade:", crit.reason or "scored", "score=", crit.score)
 
 

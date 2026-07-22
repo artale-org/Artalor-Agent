@@ -18,8 +18,10 @@ side effects at import time):
 - ``deterministic_validators`` (Layer 1): cheap, no-LLM read-back checks on the
   produced files (image resolution / not-blank, video duration / first-frame /
   audio track, audio duration / silence / sample-rate).
-- ``vlm_critic`` (Layer 2): reuse the multimodal LLM to *look back* at generated
-  results and score product consistency and prompt/storyboard alignment.
+- ``vlm_backend`` + ``vlm_critic`` (Layer 2): use an open **VLM judge served on
+  Replicate** (default ``lucataco/qwen3-vl-8b-instruct``) to *look back* at
+  generated results and score product consistency, prompt/storyboard alignment,
+  and video-clip quality (Qwen3-VL samples video frames natively).
 - ``quality_gate`` (Layer 3): combine Layer 1 + Layer 2 into a pass /
   regenerate-with-critique decision, enforce a config-driven regenerate cap so
   loops always terminate, and persist scores into the asset metadata.
@@ -39,7 +41,9 @@ from .vlm_critic import (
     SemanticCritique,
     score_image_consistency,
     score_prompt_alignment,
+    score_video_quality,
 )
+from .vlm_backend import judge_media, load_judge_config, parse_score
 from .quality_gate import (
     QualityDecision,
     evaluate_image_asset,
@@ -59,6 +63,10 @@ __all__ = [
     "SemanticCritique",
     "score_image_consistency",
     "score_prompt_alignment",
+    "score_video_quality",
+    "judge_media",
+    "load_judge_config",
+    "parse_score",
     # Layer 3
     "QualityDecision",
     "evaluate_image_asset",

@@ -8,36 +8,46 @@
 
 """Layer 2 — VLM semantic critics (the core new capability).
 
-These critics reuse the same multimodal LLM that :mod:`image_understander` uses
-to *look back* at generated results and answer the questions the pipeline could
-previously only *assert* in prompts (``MAINTAIN EXACT ...``) but never verify:
+These critics *look back* at generated results with an open **VLM judge served
+on Replicate** (default ``lucataco/qwen3-vl-8b-instruct``) and answer the
+questions the pipeline could previously only *assert* in prompts
+(``MAINTAIN EXACT ...``) but never verify:
 
 - :func:`score_image_consistency` — given the structured product description
   extracted from the uploaded reference image, does the generated image preserve
   the product's shape / color / material / distinctive features?
 - :func:`score_prompt_alignment` — does the generated image match its storyboard
   description (scene, composition, subject, action)?
+- :func:`score_video_quality` — does a generated **video clip** match the
+  intended scene/motion and is it free of obvious artifacts? Qwen3-VL natively
+  samples the video's frames, so one call judges the whole clip.
 
-Both feed the image to the model as a base64 data URI (mirroring
-``image_understander.ReferenceImageDescriber``) and use structured output.
+All three route through :mod:`domain_components.critics.vlm_backend`
+(:func:`~domain_components.critics.vlm_backend.judge_media`), which uses W1's
+reliability layer for the Replicate call. Because the Replicate VLM returns a
+**plain string** (there is no structured-output mode), each critic asks the
+model to answer in a strict, parseable format —
+
+    SCORE: <float 0-1>
+    REASON: <one short sentence>
+    CRITIQUE: <actionable fix, or "none">
+
+— and parses the score / critique robustly with regex
+(:func:`~domain_components.critics.vlm_backend.parse_score`).
 
 Robustness contract: **never crash the workflow.** Any error (missing key,
-model error, undecodable image) returns a *neutral pass* critique
-(``score == neutral_score``, ``passed=True``) with the failure recorded in
-``reason``. Callers must be able to trust that a returned object is always well
-formed.
+model error, undecodable media, unparseable answer) returns a *neutral pass*
+critique (``score == neutral_score``, ``passed=True``, ``degraded=True``) with
+the failure recorded in ``reason``. Callers can always trust that a returned
+object is well formed.
 """
 
 from __future__ import annotations
 
-import base64
 import logging
-import mimetypes
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
-
-from pydantic import BaseModel, Field
 
 logger = logging.getLogger("artalor.critics.vlm")
 
@@ -53,7 +63,7 @@ class SemanticCritique:
 
     Attributes:
         dimension: Which critic produced this (``"consistency"`` /
-            ``"prompt_alignment"``).
+            ``"prompt_alignment"`` / ``"video_quality"``).
         score: Quality score in ``[0.0, 1.0]`` (higher is better).
         passed: Whether the score cleared the critic's own threshold.
         reason: Short natural-language justification (or the failure reason when
@@ -83,83 +93,23 @@ class SemanticCritique:
         }
 
 
-class _ConsistencyOutput(BaseModel):
-    """Structured schema the VLM fills for a consistency judgement."""
+# ---------------------------------------------------------------------------
+# Prompt-format contract shared by all critics
+# ---------------------------------------------------------------------------
 
-    consistency_score: float = Field(
-        description="0.0-1.0 score for how well the generated image preserves the "
-        "reference product's shape, color, material and distinctive features."
-    )
-    shape_match: bool = Field(description="Does the product shape/structure match the reference?")
-    color_match: bool = Field(description="Does the product color scheme match the reference?")
-    material_match: bool = Field(description="Does the material/texture match the reference?")
-    reasoning: str = Field(description="Brief justification for the score.")
-    critique: str = Field(
-        description="Concrete, actionable guidance to fix any mismatch on regeneration. "
-        "Empty string if the product is faithfully preserved."
-    )
-
-
-class _AlignmentOutput(BaseModel):
-    """Structured schema the VLM fills for a prompt/storyboard alignment judgement."""
-
-    alignment_score: float = Field(
-        description="0.0-1.0 score for how well the generated image/frame matches the "
-        "requested storyboard description (scene, subject, composition, action)."
-    )
-    subject_present: bool = Field(description="Is the intended subject present?")
-    scene_match: bool = Field(description="Does the scene/setting match the description?")
-    technical_quality_ok: bool = Field(
-        description="Is the image free of obvious blur, artifacts or distortion?"
-    )
-    reasoning: str = Field(description="Brief justification for the score.")
-    critique: str = Field(
-        description="Concrete, actionable guidance to better match the description on "
-        "regeneration. Empty string if well aligned."
-    )
+# Appended to every judge instruction so the plain-text answer is parseable.
+_ANSWER_FORMAT = (
+    "\n\nAnswer in EXACTLY this format and nothing else:\n"
+    "SCORE: <a single number from 0.0 to 1.0, higher is better>\n"
+    "REASON: <one short sentence>\n"
+    "CRITIQUE: <one concrete, actionable fix for a regeneration, or the word "
+    "'none' if the asset is good>"
+)
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _get_chat_model():
-    """Lazily build the multimodal chat model (import-safe, no side effects).
-
-    Reuses the exact client factory the analyzers use so behaviour and
-    ``OPENAI_API_KEY`` handling stay consistent. Returns ``None`` if the model
-    cannot be constructed (e.g. missing key), so callers degrade to neutral.
-    """
-    try:
-        # Local import keeps this module import-safe (no client built at import).
-        import sys
-
-        here = os.path.dirname(__file__)
-        modules_root = os.path.join(here, "..", "..")
-        if modules_root not in sys.path:
-            sys.path.append(modules_root)
-        from modules.tools.utils import get_llm_client
-
-        # temperature=0 -> deterministic, economical judgements.
-        return get_llm_client(temperature=0)
-    except Exception as exc:  # pragma: no cover - depends on env
-        logger.warning("VLM critic: could not build chat model: %s", exc)
-        return None
-
-
-def _image_to_data_uri(image_path: str) -> Optional[str]:
-    """Encode an image file as a base64 data URI (mirrors image_understander)."""
-    try:
-        mime, _ = mimetypes.guess_type(image_path)
-        if mime is None:
-            mime = "image/png"
-        with open(image_path, "rb") as handle:
-            b64 = base64.b64encode(handle.read()).decode("utf-8")
-        return f"data:{mime};base64,{b64}"
-    except Exception as exc:
-        logger.warning("VLM critic: failed to read image %s: %s", image_path, exc)
-        return None
-
 
 def _format_product_features(product_description: Any) -> str:
     """Flatten the structured image-understanding description into a text block.
@@ -197,33 +147,78 @@ def _format_product_features(product_description: Any) -> str:
     return "\n".join(blocks)
 
 
-def _invoke_structured(model, schema, instruction: str, data_uri: str):
-    """Invoke the model with an image + instruction and structured output.
+def _judge_to_critique(
+    dimension: str,
+    media_path: Optional[str],
+    instruction: str,
+    pass_threshold: float,
+    *,
+    is_video: bool = False,
+    fps: Optional[float] = None,
+    extra_critique_if_below: str = "",
+) -> SemanticCritique:
+    """Run one Replicate VLM judge call and parse it into a :class:`SemanticCritique`.
 
-    Returns the parsed pydantic object, or ``None`` on any error.
+    Centralizes the fail-safe contract: any missing media, unavailable backend,
+    or unparseable answer degrades to a neutral pass (``degraded=True``). The
+    ``instruction`` should already describe what to judge; the strict answer
+    format is appended here.
+
+    Args:
+        dimension: Critic dimension label for the result.
+        media_path: Local path / data URI / URL of the media to judge.
+        instruction: The judging instruction (without the answer-format footer).
+        pass_threshold: Score at/above which the asset passes.
+        is_video: Whether the media is a video clip.
+        fps: Optional video sampling fps override.
+        extra_critique_if_below: Extra critique text appended when the asset
+            fails (e.g. a generic technical-quality hint).
+
+    Returns:
+        A well-formed :class:`SemanticCritique`.
     """
+    critique = SemanticCritique(dimension=dimension)
+
+    if not media_path or (
+        not str(media_path).lower().startswith(("data:", "http://", "https://"))
+        and not os.path.exists(media_path)
+    ):
+        critique.reason = "media missing; cannot score (fail-safe pass)"
+        critique.degraded = True
+        return critique
+
+    # Local import keeps this module import-safe (no backend built at import).
     try:
-        from langchain_core.messages import HumanMessage
+        from .vlm_backend import judge_media, parse_score, parse_reason, parse_critique
+    except Exception as exc:  # pragma: no cover - defensive
+        critique.reason = f"vlm backend unavailable (fail-safe pass): {exc}"
+        critique.degraded = True
+        return critique
 
-        message = HumanMessage(
-            content=[
-                {"type": "text", "text": instruction},
-                {"type": "image_url", "image_url": {"url": data_uri}},
-            ]
-        )
-        return model.with_structured_output(schema).invoke([message])
-    except Exception as exc:
-        logger.warning("VLM critic: model invocation failed: %s", exc)
-        return None
+    raw = judge_media(media_path, instruction + _ANSWER_FORMAT, is_video=is_video, fps=fps)
+    if not raw:
+        critique.reason = "VLM judge returned no output (fail-safe pass)"
+        critique.degraded = True
+        return critique
 
+    score = parse_score(raw)
+    if score is None:
+        # Unparseable answer -> do not risk a false regeneration.
+        critique.reason = "VLM answer not parseable into a score (fail-safe pass); " + raw[:160]
+        critique.degraded = True
+        return critique
 
-def _clamp(score: Any) -> float:
-    """Clamp an arbitrary model-provided score into ``[0.0, 1.0]``."""
-    try:
-        value = float(score)
-    except (TypeError, ValueError):
-        return NEUTRAL_SCORE
-    return max(0.0, min(1.0, value))
+    critique.score = score
+    critique.passed = score >= pass_threshold
+    critique.reason = parse_reason(raw)
+    bits: List[str] = []
+    fix = parse_critique(raw)
+    if fix and fix.strip().lower() not in ("none", "n/a", "na", "-"):
+        bits.append(fix.strip())
+    if not critique.passed and extra_critique_if_below:
+        bits.append(extra_critique_if_below)
+    critique.critique = " ".join(bits).strip()
+    return critique
 
 
 # ---------------------------------------------------------------------------
@@ -240,10 +235,10 @@ def score_image_consistency(
     This closes the verification gap where prompts demand ``MAINTAIN EXACT
     PRODUCT ...`` but nothing checked the result. Feeds the structured product
     description (from :mod:`image_understander`) plus the generated image to the
-    multimodal LLM and asks for a structured consistency judgement.
+    Replicate VLM judge and parses a consistency score from its answer.
 
     Args:
-        image_path: Path to the generated image to critique.
+        image_path: Path (or URL / data URI) to the generated image to critique.
         product_description: Structured product description (dict / list / full
             ``ImageUnderstandingResult``) from the reference image analysis.
         pass_threshold: Score at/above which the image is considered consistent.
@@ -261,23 +256,6 @@ def score_image_consistency(
         critique.degraded = True
         return critique
 
-    if not image_path or not os.path.exists(image_path):
-        critique.reason = "generated image missing; cannot score consistency (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
-    data_uri = _image_to_data_uri(image_path)
-    if data_uri is None:
-        critique.reason = "could not read generated image (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
-    model = _get_chat_model()
-    if model is None:
-        critique.reason = "multimodal model unavailable (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
     instruction = (
         "You are a strict product-consistency inspector for an AI ad/video pipeline.\n"
         "Below are the REFERENCE PRODUCT specifications extracted from the customer's "
@@ -286,21 +264,10 @@ def score_image_consistency(
         "Judge ONLY the product's identity: shape/structure, color scheme, material/texture "
         "and distinctive features (logo, patterns, hardware). Ignore background, lighting and "
         "camera angle. Score 1.0 = identical product, 0.0 = clearly a different product. "
-        "If anything is off, give concrete guidance in `critique` describing exactly what to "
-        "fix so a regeneration would match (e.g. 'strap should be gold not silver')."
+        "If anything is off, the CRITIQUE must describe exactly what to fix so a regeneration "
+        "would match (e.g. 'strap should be gold not silver')."
     )
-
-    parsed = _invoke_structured(model, _ConsistencyOutput, instruction, data_uri)
-    if parsed is None:
-        critique.reason = "model returned no parseable result (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
-    critique.score = _clamp(parsed.consistency_score)
-    critique.passed = critique.score >= pass_threshold
-    critique.reason = parsed.reasoning or ""
-    critique.critique = (parsed.critique or "").strip()
-    return critique
+    return _judge_to_critique("consistency", image_path, instruction, pass_threshold)
 
 
 def score_prompt_alignment(
@@ -311,7 +278,7 @@ def score_prompt_alignment(
     """Score how well a generated image matches its storyboard description.
 
     Args:
-        image_path: Path to the generated image to critique.
+        image_path: Path (or URL / data URI) to the generated image to critique.
         description: The storyboard / scene description the image should depict.
         pass_threshold: Score at/above which the image is considered aligned.
 
@@ -326,46 +293,80 @@ def score_prompt_alignment(
         critique.degraded = True
         return critique
 
-    if not image_path or not os.path.exists(image_path):
-        critique.reason = "generated image missing; cannot score alignment (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
-    data_uri = _image_to_data_uri(image_path)
-    if data_uri is None:
-        critique.reason = "could not read generated image (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
-    model = _get_chat_model()
-    if model is None:
-        critique.reason = "multimodal model unavailable (fail-safe pass)"
-        critique.degraded = True
-        return critique
-
     instruction = (
         "You are a storyboard alignment inspector for an AI video pipeline. The attached "
         "GENERATED image is meant to depict the following scene description.\n\n"
         f"INTENDED SCENE DESCRIPTION:\n{str(description).strip()}\n\n"
         "Judge whether the image shows the intended subject, scene/setting and action, and "
         "whether it is technically clean (no obvious blur, artifacts or distortion). "
-        "Score 1.0 = perfect depiction, 0.0 = unrelated. If off, give concrete guidance in "
-        "`critique` describing what to add/remove/change so a regeneration matches."
+        "Score 1.0 = perfect depiction, 0.0 = unrelated. If off, the CRITIQUE must describe "
+        "what to add/remove/change so a regeneration matches."
+    )
+    return _judge_to_critique(
+        "prompt_alignment",
+        image_path,
+        instruction,
+        pass_threshold,
+        extra_critique_if_below="Improve technical quality: remove blur/artifacts/distortion.",
     )
 
-    parsed = _invoke_structured(model, _AlignmentOutput, instruction, data_uri)
-    if parsed is None:
-        critique.reason = "model returned no parseable result (fail-safe pass)"
-        critique.degraded = True
-        return critique
 
-    critique.score = _clamp(parsed.alignment_score)
-    critique.passed = critique.score >= pass_threshold
-    critique.reason = parsed.reasoning or ""
-    bits: List[str] = []
-    if (parsed.critique or "").strip():
-        bits.append(parsed.critique.strip())
-    if not parsed.technical_quality_ok:
-        bits.append("Improve technical quality: remove blur/artifacts/distortion.")
-    critique.critique = " ".join(bits)
-    return critique
+def score_video_quality(
+    video_path: Optional[str],
+    description: Optional[str],
+    pass_threshold: float = 0.5,
+    *,
+    fps: Optional[float] = None,
+) -> SemanticCritique:
+    """Score whether a generated video clip matches the intended scene/motion.
+
+    Feeds the whole VIDEO to the Replicate VLM judge (Qwen3-VL natively samples
+    the video's frames via ``video_fps``), so a single economical call judges
+    the clip's semantic alignment *and* obvious temporal artifacts (flicker,
+    morphing, frozen frames, warping). Fail-safe: any problem degrades to a
+    neutral pass so a broken judge never blocks video creation.
+
+    Args:
+        video_path: Path (or URL / data URI) to the generated video clip.
+        description: The scene/motion description the clip should depict. When
+            absent, the judge still checks generic clip quality/artifacts.
+        pass_threshold: Score at/above which the clip is considered acceptable.
+            Kept low (0.5) so only clearly-broken clips trigger a regeneration.
+        fps: Optional override for the frames-per-second the model samples.
+
+    Returns:
+        A :class:`SemanticCritique` (``dimension == "video_quality"``). Always
+        well formed; degrades to a neutral pass on any failure.
+    """
+    scene = (str(description).strip() if description else "")
+    if scene:
+        intent_block = (
+            "The clip is meant to depict the following scene/motion:\n\n"
+            f"INTENDED SCENE/MOTION:\n{scene}\n\n"
+        )
+    else:
+        intent_block = "No explicit scene description is available; judge generic clip quality.\n\n"
+
+    instruction = (
+        "You are a video-clip quality inspector for an AI video pipeline. You are shown frames "
+        "sampled from a short GENERATED video clip.\n\n"
+        f"{intent_block}"
+        "Judge whether the clip shows the intended subject/scene and plausible, coherent motion, "
+        "and whether it is free of obvious artifacts (flicker, morphing/warping, frozen or "
+        "duplicated frames, melting objects, severe distortion). "
+        "Score 1.0 = clean clip matching the intent, 0.0 = broken or unrelated. "
+        "If off, the CRITIQUE must describe what to fix so a regeneration is better "
+        "(e.g. 'reduce warping on the product', 'add the described camera pan')."
+    )
+    return _judge_to_critique(
+        "video_quality",
+        video_path,
+        instruction,
+        pass_threshold,
+        is_video=True,
+        fps=fps,
+        extra_critique_if_below=(
+            "Regenerate the clip to remove temporal artifacts and better match the "
+            "intended scene and motion."
+        ),
+    )
