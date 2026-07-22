@@ -39,7 +39,7 @@ class StoryboardResult(BaseModel):
     storyboard_frames: List[StoryboardFrame] = Field(description="Storyboard frames list")
 
 # 2. Story-storyboard template builder (delegates to the central prompts package).
-def create_story_storyboard_template(target_duration: int = 60, video_duration_per_clip: float = 8.0) -> ChatPromptTemplate:
+def create_story_storyboard_template(target_duration: int = 60, video_duration_per_clip: float = 8.0, creativity=None) -> ChatPromptTemplate:
     """Create the story-storyboard template (delegates to prompts pkg).
 
     Args:
@@ -49,7 +49,7 @@ def create_story_storyboard_template(target_duration: int = 60, video_duration_p
     Returns:
         A ``ChatPromptTemplate`` configured for the target duration.
     """
-    return build_story_storyboard_template(target_duration, video_duration_per_clip)
+    return build_story_storyboard_template(target_duration, video_duration_per_clip, creativity=creativity)
 
 # Legacy static template (kept for backward compatibility; imported from prompts pkg).
 
@@ -76,6 +76,9 @@ class StoryboardDesigner:
     def create_node(cls, name: str, task_path: str, **config) -> ChatNode:
         """Factory method: create storyboard design node"""
         node = ChatNode(name, task_path)
+
+        # Story creativity knob (faithful/balanced/bold, default balanced)
+        story_creativity = config.get('story_creativity') or config.get('creativity')
         
         # Configure node (template will be created dynamically in custom_run)
         node.output_structure = StoryboardResult
@@ -110,7 +113,7 @@ class StoryboardDesigner:
                     video_duration_per_clip = 8.0
             
             # Create dynamic prompt template based on target duration and video clip duration
-            dynamic_template = create_story_storyboard_template(target_duration, video_duration_per_clip)
+            dynamic_template = create_story_storyboard_template(target_duration, video_duration_per_clip, creativity=story_creativity)
             
             # Format scene descriptions
             if isinstance(scene_descriptions, list):

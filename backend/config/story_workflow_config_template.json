@@ -39,7 +39,8 @@
     "use_seed_for_reproducibility": false,
     "global_seed": null,
     "max_retries": 3,
-    "target_duration": 60
+    "target_duration": 60,
+    "story_creativity": "balanced"
   },
   "notes": {
     "usage": "Copy this file and modify parameters, then pass via --config parameter when running workflow",

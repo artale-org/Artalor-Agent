@@ -56,6 +56,52 @@ AD_CRAFT_PRINCIPLES = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Story creativity knob (Step 1 — pure prompt text, no schema change)
+# ---------------------------------------------------------------------------
+#: The three creativity levels for story development. Each maps to a "creative
+#: license" directive injected into the story prompts. Default is ``balanced``.
+STORY_CREATIVITY_DIRECTIVES = {
+    "faithful": (
+        "CREATIVE LICENSE — FAITHFUL: Follow the user's story exactly. Do not add "
+        "or remove plot points, characters or outcomes. Your job is only to break "
+        "it down and enrich concrete visual/sensory detail for filming — never "
+        "change what happens."
+    ),
+    "balanced": (
+        "CREATIVE LICENSE — BALANCED: Stay true to the user's core intent, "
+        "characters and ending, but you MAY enrich the story: add concrete "
+        "sensory detail, texture, small beats of conflict and a sharper turning "
+        "point so the plot feels full and dramatic. Deepen — never derail — the "
+        "main storyline."
+    ),
+    "bold": (
+        "CREATIVE LICENSE — BOLD: Treat the user's input as a story SEED. As a "
+        "screenwriter, expand it substantially into a short film with a clear "
+        "three-act shape, a vivid character arc, real stakes and an emotional "
+        "climax. Invent supporting detail, conflict and reversals freely — only "
+        "the soul of the user's idea must survive."
+    ),
+}
+
+#: Default creativity level.
+STORY_CREATIVITY_DEFAULT = "balanced"
+
+
+def story_creativity_directive(creativity: Optional[str] = None) -> str:
+    """Return the creative-license directive text for a creativity level.
+
+    Args:
+        creativity: One of ``"faithful"`` / ``"balanced"`` / ``"bold"``.
+            Unknown / None falls back to :data:`STORY_CREATIVITY_DEFAULT`.
+
+    Returns:
+        The directive string injected into story prompts.
+    """
+    key = (creativity or STORY_CREATIVITY_DEFAULT).strip().lower()
+    return STORY_CREATIVITY_DIRECTIVES.get(key, STORY_CREATIVITY_DIRECTIVES[STORY_CREATIVITY_DEFAULT])
+
+
 def _fmt_from(body: str) -> ChatPromptTemplate:
     """Build a ``ChatPromptTemplate`` from a raw template body.
 
@@ -214,37 +260,71 @@ def build_image_understanding_instruction() -> str:
 # 3. Story analysis (analysis/story_analyzer.py)
 # ===========================================================================
 STORY_ANALYSIS_TEMPLATE_BODY = """
-You are a story analyst and visual director breaking a narrative down for video
-production. Read the story and produce a scene breakdown that a storyboard artist
-can build from directly.
+You are a senior screenwriter, story doctor and visual director developing a
+short film from the material below. Your job is NOT to summarize it — it is to
+make the story emotionally gripping and visually rich enough to shoot.
 
-Story content:
+{creativity_directive}
+
+Story seed / script:
 {story_content}
 
-Provide:
+Develop and provide:
 
-1. Story theme — the core theme and the deeper meaning underneath it.
-2. Story structure — the dramatic shape (setup, confrontation, resolution) and
-   how tension builds and releases.
-3. Protagonist — name them if named (e.g. "Altman", "Sarah"), otherwise describe
-   them briefly (e.g. "young traveller", "brave knight"). Keep this identity
-   stable so every scene renders the same character.
-4. Scene breakdown — split the story into 3-8 key scenes. For each scene give:
-   - a concise scene summary,
-   - key visual elements (characters, objects, environment),
-   - the emotional tone (cheerful, tense, tender, ominous, etc.),
+1. Logline — one vivid sentence that captures the hook and promise of the story.
+2. Story theme — the core theme and the emotional truth underneath it.
+3. Dramatic engine — the protagonist's WANT (external goal) and NEED (inner
+   change), the central CONFLICT or obstacle, the TURNING POINT / reversal, and
+   the emotional arc from start to end. Fold this into the structure so tension
+   clearly builds and then releases.
+4. Protagonist — establish a STABLE VISUAL ANCHOR (approx age, look, wardrobe,
+   distinctive features) plus personality and their emotional state now. Name
+   them if named. Describe them so every scene can render the SAME character.
+5. World & atmosphere — time, place, overall mood, a recurring visual motif or
+   symbol, and sensory texture that makes the world feel real.
+6. Scene breakdown — split the story into 3-8 key scenes designed as escalating
+   BEATS (not even, list-like slices). For each scene give:
+   - a scene summary describing what shifts dramatically here,
+   - the beat role (setup / inciting / rising / climax / resolution),
+   - key visual elements (characters, objects, environment) — concrete,
+   - the emotional tone, and how it differs from the previous scene,
+   - a tension level 1-10 (the curve must rise toward the climax then release),
    - an estimated duration.
-5. Visual style suggestion — the presentation style that best serves this story.
+7. Visual style suggestion — palette, lighting mood, and a film-style reference
+   that best serves this story.
 
 Quality bar:
-- Scenes must flow logically with natural transitions and a clear arc.
-- Key visual elements must be concrete enough to drive image generation.
-- Emotional tone must genuinely reflect each scene's atmosphere.
-- The analysis should give unambiguous guidance for storyboard and image steps.
+- There MUST be a hook in the opening scene and a clear turning point; avoid
+  flat, evenly-weighted, purely descriptive plots.
+- Tension must escalate across scenes toward the climax, then resolve.
+- Every scene must reveal character or advance the conflict — no purely
+  decorative scenes.
+- Keep the protagonist's visual anchor identical across all scenes.
+- Prefer concrete, filmable detail (expressions, objects, light) over abstract
+  statements.
 """.strip()
 
-#: Story analysis template (story content interpolated).
-STORY_ANALYSIS_TEMPLATE = _fmt_from(STORY_ANALYSIS_TEMPLATE_BODY)
+
+def build_story_analysis_template(creativity: Optional[str] = None) -> ChatPromptTemplate:
+    """Build the story-analysis prompt for a given creativity level.
+
+    The creative-license directive is baked into the body so call sites do not
+    need to supply any new ``.invoke`` variable — only ``{story_content}`` is
+    interpolated at runtime, exactly as before.
+
+    Args:
+        creativity: ``"faithful"`` / ``"balanced"`` / ``"bold"`` (default balanced).
+
+    Returns:
+        A ready-to-use ``ChatPromptTemplate`` expecting ``story_content``.
+    """
+    directive = story_creativity_directive(creativity)
+    body = STORY_ANALYSIS_TEMPLATE_BODY.replace("{creativity_directive}", directive)
+    return _fmt_from(body)
+
+
+#: Story analysis template (default balanced; story content interpolated).
+STORY_ANALYSIS_TEMPLATE = build_story_analysis_template()
 
 
 # ===========================================================================
@@ -527,6 +607,7 @@ def build_story_storyboard_template(
     video_duration_per_clip: float = 8.0,
     min_frames: int = 3,
     max_frames: int = 8,
+    creativity: Optional[str] = None,
 ) -> ChatPromptTemplate:
     """Build the story-video storyboard prompt for a target runtime.
 
@@ -535,6 +616,7 @@ def build_story_storyboard_template(
         video_duration_per_clip: Duration of each generated clip in seconds.
         min_frames: Lower bound on the frame count (default 3).
         max_frames: Upper bound on the frame count (default 8).
+        creativity: ``"faithful"`` / ``"balanced"`` / ``"bold"`` (default balanced).
 
     Returns:
         A ``ChatPromptTemplate`` expecting ``story_content``,
@@ -547,61 +629,82 @@ def build_story_storyboard_template(
     duration_per_frame = target_duration / num_frames
     duration_per_frame_str = f"{duration_per_frame:.1f}"
     clip_duration_str = f"{video_duration_per_clip:.1f}"
+    directive = story_creativity_directive(creativity)
 
     body = """
-You are a storyboard designer and film director turning a story into a shootable
-storyboard. Use the story, the scene analysis and the visual-style guidance below.
+You are an award-winning film director and storyboard artist. Turn the story and
+its beat analysis into a CINEMATIC storyboard that FEELS like a film — not a
+slideshow of evenly-cut scenes.
+
+CREATIVE_DIRECTIVE
 
 Original story:
 {story_content}
 
-Scene analysis:
+Scene / beat analysis (with emotional tone and tension curve):
 {scene_descriptions}
 
-Visual style suggestion:
+Visual style, palette and motif:
 {visual_style}
 
 **CRITICAL**: Design EXACTLY NUM_FRAMES storyboard frames (total ~TARGET_DURATION seconds).
 Each frame becomes one generated clip of ~CLIP_DURATION seconds, so allocate
-~DURATION_PER_FRAME seconds per frame.
+~DURATION_PER_FRAME seconds per frame (give the climax more visual weight).
 
-Design rules:
+Directing rules:
 
-1. Overall planning
+1. Shot-size rhythm
    - EXACTLY NUM_FRAMES frames matching the target runtime.
-   - Establish one coherent visual style, colour palette and mood.
-   - Keep the protagonist and setting visually consistent frame to frame.
+   - Deliberately VARY framing across frames: establishing → medium → close-up →
+     reaction / insert. Never repeat the same shot size twice in a row. Reserve
+     close-ups for emotional peaks.
 
-2. Each storyboard frame
-   - **Scene Summary**: what this frame expresses in the arc.
-   - **First Frame Description**: detailed static composition — elements, lighting, mood.
+2. Light & colour as emotion
+   - For each frame, state light direction, colour temperature and contrast that
+     serve its beat (warm/soft for tender, hard/low-key for tension). Let the
+     palette shift with the emotional arc while staying one coherent style.
+
+3. Beat-driven pacing & continuity
+   - Each frame carries ONE story beat; keep the protagonist, wardrobe and
+     setting visually identical frame to frame.
+   - Weave the recurring visual motif through key frames.
+
+4. Camera serves story
+   - Push-in to intensify emotion, pull-out to reveal context, handheld for
+     tension — motivated by the beat, never random.
+
+Each storyboard frame includes:
+   - **Scene Summary**: what this frame expresses in the arc (and its beat role).
+   - **First Frame Description**: detailed static composition — elements,
+     lighting direction/temperature, mood.
    - **Last Frame Description**: the static end state of this frame.
    - **Video Description**: the dynamic change from first to last frame.
    - **Camera Movement**: push / pull / pan / tilt, close-up / wide, etc.
    - **Duration**: ~DURATION_PER_FRAME seconds.
    - **Transition Effect**: how it connects to the next frame.
 
-3. Image description quality
+Image description quality
    - Detailed enough to drive AI image generation.
-   - Include concrete visual detail: expressions, object detail, environment,
+   - Include concrete visual detail: expressions, object detail, environment and
      lighting; avoid abstract concepts.
-   - Maintain scene continuity and identity across frames.
+   - Maintain scene continuity and character identity across frames.
 
-4. Motion description quality
-   - Clearly state the dynamic change (character action, object/environment motion).
-   - Keep it technically feasible for a short generated clip.
+Motion description quality
+   - Clearly state the dynamic change (character action, object/environment
+     motion); keep it feasible for a short generated clip.
 
 Example format:
-- First frame: A character stands at the scene entrance, warm light on their face, the
-  setting clearly established with rich environmental detail.
-- Last frame: The character has moved deeper in, the light shifted to match the new mood,
-  key elements changed to show progression.
-- Video: The character moves through the scene with purpose, the camera follows smoothly,
-  environmental detail shifts naturally, lighting transitions with the emotional arc.
+- First frame: A character stands at the scene entrance, warm key light raking
+  across their face, the setting established with rich environmental detail.
+- Last frame: The character has moved deeper in, the light shifted cooler to
+  match the new mood, key elements changed to show progression.
+- Video: The character moves through the scene with purpose, the camera pushes in
+  slowly, environmental detail shifts, lighting transitions with the emotional arc.
 """.strip()
 
     body = (
-        body.replace("NUM_FRAMES", str(num_frames))
+        body.replace("CREATIVE_DIRECTIVE", directive)
+        .replace("NUM_FRAMES", str(num_frames))
         .replace("TARGET_DURATION", str(target_duration))
         .replace("CLIP_DURATION", clip_duration_str)
         .replace("DURATION_PER_FRAME", duration_per_frame_str)
@@ -704,8 +807,8 @@ AD_SEGMENTED_MONOLOGUE_TEMPLATE = _fmt_from(AD_SEGMENTED_MONOLOGUE_TEMPLATE_BODY
 # 8. Story monologue (generation/story_monologue_designer.py)
 # ===========================================================================
 STORY_MONOLOGUE_TEMPLATE_BODY = """
-You are a story narrator and trailer writer creating a short voiceover for a
-finished story video.
+You are a cinematic narrator writing voiceover for a short film — think evocative
+trailer / literary narration, NOT a plot summary.
 
 Original story:
 {story}
@@ -727,17 +830,23 @@ Scene summaries:
 {scene_descriptions}
 
 Write a narration that:
-1) Summarizes what the story is about.
-2) Reflects the emotional tone of the story.
-3) Frames the final video as a visual retelling of the story.
-4) Sounds natural as one continuous, spoken voiceover track.
-5) Avoids literal scene-by-scene captioning.
-6) Fills most of the requested runtime rather than reading like a short tag line.
+1) Opens with a HOOK line that creates intrigue in the first breath — never open
+   with "This is a story about..." or a flat premise statement.
+2) Uses show-don't-tell: evoke images, stakes and feeling; imply rather than
+   over-explain.
+3) COMPLEMENTS the picture instead of duplicating it — voice the inner world,
+   theme or subtext while the visuals carry the literal action. Avoid literal
+   scene-by-scene captioning.
+4) Follows the emotional arc: build tension, land the turning point, and leave a
+   resonant final beat.
+5) Reads as one continuous spoken voiceover with a rhythmic cadence — varied
+   sentence length and deliberate pauses.
+6) Fills most of the requested runtime with meaning, never padding with
+   repetition, filler or a generic conclusion.
 7) Uses enough detail to match the target duration while staying natural.
-8) Does not pad with repetition, filler or generic conclusions.
-9) If a preferred narration language is provided, write monologue_text fully in that
-   language and set the language field accordingly.
-10) Never falls back to English when a non-English narration language is requested.
+8) If a preferred narration language is provided, write monologue_text fully in
+   that language and set the language field accordingly.
+9) Never falls back to English when a non-English narration language is requested.
 
 Provide:
 - language
@@ -798,12 +907,15 @@ Storyboard clips:
 Create segmented narration that:
 1) Produces EXACTLY {num_segments} segments, one per storyboard clip, in order.
 2) Keeps the same overall meaning, tone and language as the full narration reference.
-3) Matches the visual action of each clip instead of reading like one unbroken paragraph.
-4) Stays inside each segment's target spoken duration and word count.
-5) Flows naturally segment to segment when the audio clips are concatenated.
-6) Avoids repeated introductions, repeated conclusions and generic filler.
-7) Uses natural spoken phrasing, not captions.
-8) If a preferred narration language is provided, every segment_text must be fully
+3) COMPLEMENTS each clip's visuals (voice the feeling/subtext) rather than
+   captioning the on-screen action, and matches that clip's emotional beat.
+4) Rides the emotional arc across segments — tension that builds toward the
+   climax segment and resolves at the end.
+5) Stays inside each segment's target spoken duration and word count.
+6) Flows naturally segment to segment when the audio clips are concatenated.
+7) Avoids repeated introductions, repeated conclusions and generic filler.
+8) Uses natural, rhythmic spoken phrasing, not captions.
+9) If a preferred narration language is provided, every segment_text must be fully
    in that language.
 
 Return:
@@ -831,7 +943,12 @@ __all__ = [
     "build_image_understanding_instruction",
     # story analysis
     "STORY_ANALYSIS_TEMPLATE_BODY",
+    "build_story_analysis_template",
     "STORY_ANALYSIS_TEMPLATE",
+    # story creativity knob
+    "STORY_CREATIVITY_DIRECTIVES",
+    "STORY_CREATIVITY_DEFAULT",
+    "story_creativity_directive",
     # ad script
     "build_ad_script_template",
     "AD_SCRIPT_TEMPLATE",

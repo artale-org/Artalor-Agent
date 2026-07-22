@@ -552,9 +552,16 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
     config_manager = ConfigManager(task_path, workflow_config_path)
     
     # Instantiate real nodes
-    story_analyzer = StoryAnalyzer.create_node('story_analysis', task_path)
+    # Story creativity level (faithful/balanced/bold, default balanced) read from
+    # workflow config global_settings; controls how much the story prompts may
+    # enrich/expand the plot.
+    try:
+        _story_creativity = (getattr(config_manager, 'workflow_config', None) or {}).get('global_settings', {}).get('story_creativity')
+    except Exception:
+        _story_creativity = None
+    story_analyzer = StoryAnalyzer.create_node('story_analysis', task_path, story_creativity=_story_creativity)
     character_generator = ImageNode('character_generation', task_path)
-    storyboard_designer = StoryboardDesigner.create_node('storyboard_design', task_path)
+    storyboard_designer = StoryboardDesigner.create_node('storyboard_design', task_path, story_creativity=_story_creativity)
     image_generator = ImageNode('image_generation', task_path)
     video_generator = VideoNode('video_generation', task_path)
     story_monologue_designer = StoryMonologueDesigner.create_node('story_tts_text', task_path)

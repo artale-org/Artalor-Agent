@@ -16,7 +16,10 @@ import os
 # Add infrastructure layer to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
 from modules.nodes.chat_node import ChatNode
-from domain_components.prompts.text_prompts import STORY_ANALYSIS_TEMPLATE
+from domain_components.prompts.text_prompts import (
+    build_story_analysis_template,
+    STORY_CREATIVITY_DEFAULT,
+)
 
 # 1. Output data structure definition
 class SceneDescription(BaseModel):
@@ -59,7 +62,15 @@ class StoryAnalyzer:
         node = ChatNode(name, task_path)
         
         # Configure node
-        node.prompt_template = STORY_ANALYSIS_TEMPLATE
+        # Story creativity knob (faithful/balanced/bold, default balanced) from
+        # config; changes only the injected creative-license directive, not the
+        # output schema or the runtime {story_content} variable.
+        creativity = (
+            config.get('story_creativity')
+            or config.get('creativity')
+            or STORY_CREATIVITY_DEFAULT
+        )
+        node.prompt_template = build_story_analysis_template(creativity)
         node.output_structure = StoryAnalysisResult
         
         # Custom run logic
