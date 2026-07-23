@@ -1,0 +1,234 @@
+# -----------------------------------------------------------------------------
+# © 2026 Artalor
+# Artalor Project — All rights reserved.
+# Licensed for personal and educational use only.
+# Commercial use or redistribution prohibited.
+# See LICENSE.md for full terms.
+# -----------------------------------------------------------------------------
+
+"""Prompt templates for the narrative (explainer) video workflow.
+
+This module is the single home for the narrative planner prompts. It mirrors
+the structure of :mod:`domain_components.prompts.text_prompts` (raw ``*_BODY``
+strings turned into ``ChatPromptTemplate`` via :func:`_fmt_from`) but keeps the
+narrative-specific creativity/faithfulness bar isolated so it can evolve
+independently from the ad / story prompts.
+
+The core idea of the narrative workflow: the source article is broken into an
+ordered list of coherent SEGMENTS. Each segment carries
+
+* ``narration`` — a close, DETAILED retelling of that part of the source (not a
+  summary — key facts, numbers and the argument must be preserved), written in
+  the user-selected language;
+* ``visual_type`` — one of ``info_card`` / ``ken_burns_image`` / ``t2v``;
+* ``info_card_spec`` — when ``visual_type == 'info_card'``, an info-card spec
+  matching the N2 ``infocard.render_info_card`` schema (``title`` / ``bullets``
+  / ``table`` / ``timeline`` / ``stat`` / ``quote``);
+* ``image_prompt`` — when ``visual_type == 'ken_burns_image'`` (or ``t2v``), an
+  image / video prompt that DESCRIBES the key info / on-screen labels.
+
+Everything here is import-safe (no I/O / network at import time).
+"""
+
+from __future__ import annotations
+
+from typing import Optional, Tuple
+
+from langchain_core.prompts import ChatPromptTemplate
+
+
+# ---------------------------------------------------------------------------
+# Template construction helper (kept local so this module has no cross-package
+# import coupling beyond langchain_core).
+# ---------------------------------------------------------------------------
+def _fmt_from(body: str) -> ChatPromptTemplate:
+    """Build a ``ChatPromptTemplate`` from a raw template body.
+
+    Args:
+        body: The raw template text (may contain ``{placeholders}``).
+
+    Returns:
+        A ``ChatPromptTemplate`` ready to be piped into a chat model.
+    """
+    return ChatPromptTemplate.from_template(body)
+
+
+# ---------------------------------------------------------------------------
+# Narration language handling — mirrors the story monologue designer so the
+# narrative narration honors the user-selected language (default Chinese).
+# ---------------------------------------------------------------------------
+NARRATIVE_LANGUAGE_DEFAULT = "Chinese"
+
+#: Map a UI / TTS language selection to a (normalized_name, instruction) pair.
+_NARRATIVE_LANGUAGE_MAP = {
+    "English": ("English", "Write every narration fully in English."),
+    "Chinese": (
+        "Simplified Chinese",
+        "Write every narration fully in Simplified Chinese. Do not use English "
+        "except for unavoidable proper nouns / technical terms.",
+    ),
+    "Chinese,Yue": (
+        "Cantonese Chinese",
+        "Write every narration fully in Cantonese Chinese, preferring natural "
+        "Cantonese phrasing.",
+    ),
+    "Cantonese": (
+        "Cantonese Chinese",
+        "Write every narration fully in Cantonese Chinese, preferring natural "
+        "Cantonese phrasing.",
+    ),
+    "Japanese": ("Japanese", "Write every narration fully in Japanese."),
+    "Korean": ("Korean", "Write every narration fully in Korean."),
+    "French": ("French", "Write every narration fully in French."),
+    "Spanish": ("Spanish", "Write every narration fully in Spanish."),
+    "Portuguese": ("Portuguese", "Write every narration fully in Portuguese."),
+    "German": ("German", "Write every narration fully in German."),
+    "Italian": ("Italian", "Write every narration fully in Italian."),
+    "Russian": ("Russian", "Write every narration fully in Russian."),
+    "Arabic": ("Arabic", "Write every narration fully in Arabic."),
+    "Vietnamese": ("Vietnamese", "Write every narration fully in Vietnamese."),
+    "Indonesian": ("Indonesian", "Write every narration fully in Indonesian."),
+    "Thai": ("Thai", "Write every narration fully in Thai."),
+    "Hindi": ("Hindi", "Write every narration fully in Hindi."),
+}
+
+
+def normalize_narration_language(language: Optional[str]) -> Tuple[str, str]:
+    """Normalize a language selection into a strong narration-language instruction.
+
+    Unlike the story workflow (which lets the model choose "the most natural
+    language"), the narrative explainer must ALWAYS speak the user's language,
+    defaulting to Chinese, because it is a faithful retelling of a specific
+    source text.
+
+    Args:
+        language: The raw language selection (may be ``None`` / ``"Automatic"``).
+
+    Returns:
+        A ``(normalized_name, instruction)`` tuple. Unknown values are passed
+        through with a generic instruction; empty / automatic values fall back
+        to :data:`NARRATIVE_LANGUAGE_DEFAULT` (Chinese).
+    """
+    if not language or str(language).strip() in {"", "None", "Not provided", "Automatic"}:
+        language = NARRATIVE_LANGUAGE_DEFAULT
+    normalized = str(language).strip()
+    if normalized in _NARRATIVE_LANGUAGE_MAP:
+        return _NARRATIVE_LANGUAGE_MAP[normalized]
+    return normalized, f"Write every narration fully in {normalized}."
+
+
+# ---------------------------------------------------------------------------
+# Narrative analysis / segmentation template.
+# ---------------------------------------------------------------------------
+NARRATIVE_ANALYSIS_TEMPLATE_BODY = """
+You are a meticulous explainer-video editor and factual narrator. You are given
+a long SOURCE TEXT (an article, an event analysis, or a technical write-up).
+Your job is to turn it into a NARRATED EXPLAINER VIDEO plan: an ordered list of
+coherent SEGMENTS that, read aloud back-to-back, faithfully and completely
+retell the source — this is a RETELLING, NOT an advertisement and NOT a terse
+summary. Preserve the facts, the numbers, the names and the argument.
+
+NARRATION LANGUAGE
+- Target narration language: {narration_language}
+- Language instruction: {narration_language_instruction}
+- Every ``narration`` field MUST be written fully in the target language. On-card
+  text (info_card_spec) SHOULD also be in the target language where it is prose;
+  keep proper nouns / code identifiers verbatim.
+
+SOURCE TEXT (may contain OCR artifacts — stray spaces, garbled or missing
+digits, odd line breaks. Tolerate them: reconstruct the intended meaning, and
+where a number is clearly corrupted, describe it qualitatively rather than
+inventing a precise wrong figure):
+---
+{source_text}
+---
+
+PLANNING RULES
+1. Break the source into {min_segments}-{max_segments} SEGMENTS that follow the
+   source's own order and structure (respect its chapters / acts / sections /
+   appendices). Each segment covers one coherent idea, beat, or section.
+2. Faithfulness bar: across all segments the narration must cover the source's
+   key information end to end. Do NOT drop important facts, figures, entities,
+   causes/effects, or the through-line. It is fine to lightly smooth OCR noise
+   and connect sentences for listenability, but do not add claims not supported
+   by the source.
+3. Detail budget: aim for roughly {min_words}-{max_words} spoken words PER
+   segment (natural narration pace). Longer, information-dense sections deserve
+   their own segment rather than being compressed.
+4. For EACH segment decide a ``visual_type`` using this heuristic:
+   - ``info_card``  -> chapter/section titles, definitions, key data points,
+     comparisons, enumerations, timelines, pulled quotes, statistics. PREFER
+     THIS whenever the segment conveys structured or numeric information.
+   - ``ken_burns_image`` -> scenes, concepts, people, places, atmosphere, or a
+     visual metaphor where a single evocative still (gently panned/zoomed) fits.
+   - ``t2v`` -> RESERVE for a FEW (at most {max_t2v}) genuinely dynamic,
+     high-value moments where real motion adds meaning. Default to NOT using it.
+5. Cost control: the plan should be dominated by ``info_card`` and
+   ``ken_burns_image``. Use ``t2v`` sparingly.
+
+FOR EACH SEGMENT PROVIDE
+- ``segment_index``: 0-based order.
+- ``heading``: a short on-screen-friendly title for this segment (target language).
+- ``narration``: the faithful, detailed narration text for this segment, in the
+  target language. This is what the TTS voice will speak.
+- ``visual_type``: one of info_card | ken_burns_image | t2v.
+- ``info_card_spec``: REQUIRED when visual_type is info_card, else null. It MUST
+  be a JSON object matching ONE of these shapes (dispatched on ``type``):
+    * {{"type":"title","title":"...","subtitle":"...","kicker":"..."}}
+    * {{"type":"bullets","heading":"...","items":["...", "..."],"ordered":false}}   (<= 6 items)
+    * {{"type":"table","heading":"...","columns":["A","B"],"rows":[["..","..],[..]]}}
+    * {{"type":"timeline","heading":"...","events":[{{"time":"..","label":".."}}]}}
+    * {{"type":"stat","value":"...","caption":"..."}}
+    * {{"type":"quote","text":"...","attribution":"..."}}
+  Choose the card shape that best fits the segment's information (a comparison ->
+  table; a sequence of dated events -> timeline; a single headline number ->
+  stat; a definition/section opener -> title; a list of points -> bullets; a
+  memorable line -> quote). Keep text concise and legible on screen.
+- ``image_prompt``: REQUIRED when visual_type is ken_burns_image or t2v (else
+  null). A vivid, concrete visual description in ENGLISH suitable for an image /
+  video generator. When the segment carries key info, describe on-screen
+  LABELS / captions to include so the visual still conveys information.
+
+GLOBAL FIELDS
+- ``title``: a concise overall video title (target language).
+- ``summary``: 1-2 sentence description of what the video explains (target language).
+- ``language``: the narration language you used.
+
+Return STRICTLY the structured schema requested. Order segments by
+``segment_index`` ascending.
+""".strip()
+
+#: Narrative analysis / segmentation template (expects the variables above).
+NARRATIVE_ANALYSIS_TEMPLATE = _fmt_from(NARRATIVE_ANALYSIS_TEMPLATE_BODY)
+
+
+# ---------------------------------------------------------------------------
+# Optional refinement template — re-language / re-detail a single segment's
+# narration if needed (kept for parity with the story translation template;
+# used fail-safe by the analyzer when narration drifts off-language).
+# ---------------------------------------------------------------------------
+NARRATIVE_NARRATION_REWRITE_TEMPLATE_BODY = """
+You are refining one segment of an explainer-video narration.
+
+Target language: {narration_language}
+Instruction: {narration_language_instruction}
+
+Rewrite the following narration fully in the target language. Keep ALL facts,
+numbers, names and the argument intact — this is a faithful retelling, not a
+summary. Keep it natural to speak aloud. Return only the rewritten narration.
+
+Narration to rewrite:
+{narration}
+""".strip()
+
+NARRATIVE_NARRATION_REWRITE_TEMPLATE = _fmt_from(NARRATIVE_NARRATION_REWRITE_TEMPLATE_BODY)
+
+
+__all__ = [
+    "NARRATIVE_LANGUAGE_DEFAULT",
+    "normalize_narration_language",
+    "NARRATIVE_ANALYSIS_TEMPLATE_BODY",
+    "NARRATIVE_ANALYSIS_TEMPLATE",
+    "NARRATIVE_NARRATION_REWRITE_TEMPLATE_BODY",
+    "NARRATIVE_NARRATION_REWRITE_TEMPLATE",
+]

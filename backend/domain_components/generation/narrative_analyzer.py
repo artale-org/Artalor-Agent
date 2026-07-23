@@ -1,0 +1,413 @@
+# -----------------------------------------------------------------------------
+# © 2026 Artalor
+# Artalor Project — All rights reserved.
+# Licensed for personal and educational use only.
+# Commercial use or redistribution prohibited.
+# See LICENSE.md for full terms.
+# -----------------------------------------------------------------------------
+
+"""Narrative planner: segment a source article into a narrated-explainer plan.
+
+This is the ``narrative_analysis`` planner for the narrative video workflow. It
+mirrors the structure of :class:`StoryAnalyzer` /
+:class:`StorySegmentedMonologueDesigner`:
+
+* a factory (:meth:`NarrativeAnalyzer.create_node`) that returns a configured
+  :class:`ChatNode` with a Pydantic ``output_structure`` and a ``custom_run``;
+* input mapping + word/segment budgeting + language normalization done before
+  the LLM call;
+* a bounded, fail-safe reflection loop around the single LLM call (reusing
+  :func:`domain_components.analysis.reflection.reflect_and_improve`).
+
+The planner emits an ordered list of SEGMENTS, each with a faithful narration,
+a ``visual_type`` (``info_card`` / ``ken_burns_image`` / ``t2v``) and either an
+info-card ``spec`` (N2 schema) or an image/video ``image_prompt``. See
+:func:`normalize_visual_type` and :func:`sanitize_info_card_spec` for the
+deterministic, offline-testable dispatch / validation helpers.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+# Add infrastructure layer to path (mirrors the story analyzer).
+sys.path.append(os.path.join(os.path.dirname(__file__), '../../modules'))
+from modules.nodes.chat_node import ChatNode
+from domain_components.analysis.reflection import reflect_and_improve
+from domain_components.prompts.narrative_prompts import (
+    NARRATIVE_ANALYSIS_TEMPLATE,
+    NARRATIVE_LANGUAGE_DEFAULT,
+    normalize_narration_language,
+)
+
+
+# ---------------------------------------------------------------------------
+# Output schema
+# ---------------------------------------------------------------------------
+#: Valid on-screen visual strategies for a segment.
+VALID_VISUAL_TYPES = ("info_card", "ken_burns_image", "t2v")
+
+#: Valid info-card spec ``type`` values (must match modules/tools/infocard.py).
+VALID_INFO_CARD_TYPES = ("title", "bullets", "table", "timeline", "stat", "quote")
+
+
+class NarrativeSegment(BaseModel):
+    """A single narrated segment of the explainer video."""
+
+    segment_index: int = Field(description="0-based order of the segment")
+    heading: str = Field(default="", description="Short on-screen title for the segment")
+    narration: str = Field(description="Faithful, detailed narration text (spoken by the TTS voice)")
+    visual_type: str = Field(
+        default="info_card",
+        description="One of info_card | ken_burns_image | t2v",
+    )
+    info_card_spec: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Info-card spec (N2 schema) when visual_type is info_card, else null",
+    )
+    image_prompt: Optional[str] = Field(
+        default=None,
+        description="Image/video prompt when visual_type is ken_burns_image or t2v, else null",
+    )
+
+
+class NarrativePlan(BaseModel):
+    """Full narrative plan for the source article."""
+
+    title: str = Field(default="", description="Concise overall video title")
+    summary: str = Field(default="", description="1-2 sentence description of the video")
+    language: str = Field(default=NARRATIVE_LANGUAGE_DEFAULT, description="Narration language used")
+    segments: List[NarrativeSegment] = Field(description="Ordered list of narrated segments")
+
+
+# ---------------------------------------------------------------------------
+# Deterministic, offline-testable helpers (visual dispatch + spec validation)
+# ---------------------------------------------------------------------------
+def normalize_visual_type(raw: Optional[str], *, allow_t2v: bool = True) -> str:
+    """Coerce a free-text ``visual_type`` into a valid, cost-aware strategy.
+
+    Unknown / empty values default to ``info_card`` (the cheapest information-
+    bearing visual). When ``allow_t2v`` is ``False`` a requested ``t2v`` is
+    downgraded to ``ken_burns_image`` (used to enforce the global t2v cap).
+
+    Args:
+        raw: The model-provided visual type (any casing / synonym).
+        allow_t2v: Whether ``t2v`` is still permitted (budget not yet exhausted).
+
+    Returns:
+        One of :data:`VALID_VISUAL_TYPES`.
+    """
+    val = (raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    synonyms = {
+        "info_card": "info_card",
+        "infocard": "info_card",
+        "card": "info_card",
+        "text_card": "info_card",
+        "ken_burns_image": "ken_burns_image",
+        "ken_burns": "ken_burns_image",
+        "image": "ken_burns_image",
+        "still": "ken_burns_image",
+        "photo": "ken_burns_image",
+        "t2v": "t2v",
+        "text_to_video": "t2v",
+        "video": "t2v",
+        "motion": "t2v",
+    }
+    resolved = synonyms.get(val, "info_card")
+    if resolved == "t2v" and not allow_t2v:
+        return "ken_burns_image"
+    return resolved
+
+
+def sanitize_info_card_spec(spec: Any) -> Optional[Dict[str, Any]]:
+    """Validate / normalize an info-card spec against the N2 schema.
+
+    Returns a shallow-cleaned copy with a valid ``type`` and the minimal fields
+    required by ``modules.tools.infocard.render_info_card``, or ``None`` when the
+    spec cannot be salvaged (caller should then fall back to another visual).
+
+    This never raises — it is a best-effort deterministic guard so a malformed
+    LLM spec degrades gracefully instead of crashing the render.
+    """
+    if not isinstance(spec, dict):
+        return None
+    card = dict(spec)
+    ctype = str(card.get("type", "")).strip().lower()
+    if ctype not in VALID_INFO_CARD_TYPES:
+        return None
+
+    # Per-type minimal-field guards. Missing essentials -> reject (None).
+    if ctype == "title":
+        if not str(card.get("title", "")).strip():
+            return None
+    elif ctype == "bullets":
+        items = card.get("items")
+        if not isinstance(items, list) or not any(str(i).strip() for i in items):
+            return None
+        card["items"] = [str(i).strip() for i in items if str(i).strip()][:6]
+    elif ctype == "table":
+        cols = card.get("columns")
+        rows = card.get("rows")
+        if not isinstance(cols, list) or not cols:
+            return None
+        if not isinstance(rows, list) or not rows:
+            return None
+    elif ctype == "timeline":
+        events = card.get("events")
+        if not isinstance(events, list) or not events:
+            return None
+    elif ctype == "stat":
+        if not str(card.get("value", "")).strip():
+            return None
+    elif ctype == "quote":
+        if not str(card.get("text", "")).strip():
+            return None
+    card["type"] = ctype
+    return card
+
+
+def _heading_to_title_spec(heading: str, subtitle: str = "") -> Dict[str, Any]:
+    """Build a minimal ``title`` info-card spec from a heading (fallback)."""
+    spec: Dict[str, Any] = {"type": "title", "title": (heading or "").strip() or "•"}
+    if subtitle and subtitle.strip():
+        spec["subtitle"] = subtitle.strip()
+    return spec
+
+
+def plan_visuals(
+    segments: List[Dict[str, Any]],
+    *,
+    max_t2v: int = 2,
+) -> List[Dict[str, Any]]:
+    """Normalize each segment's visual plan with cost-aware t2v capping.
+
+    Deterministic post-processing applied to the planner output (also directly
+    unit-testable without an LLM). For every segment it:
+
+    * normalizes ``visual_type`` (see :func:`normalize_visual_type`), enforcing
+      a global ``max_t2v`` cap by downgrading extra ``t2v`` requests to
+      ``ken_burns_image``;
+    * validates the ``info_card_spec`` for ``info_card`` segments; if invalid,
+      it either synthesizes a ``title`` card from the heading (keeping the cheap
+      info-card path) or downgrades to ``ken_burns_image`` when an image prompt
+      exists;
+    * ensures ``ken_burns_image`` / ``t2v`` segments carry a non-empty
+      ``image_prompt`` (falling back to the heading/narration snippet).
+
+    Args:
+        segments: The raw segment dicts from the planner.
+        max_t2v: Maximum number of ``t2v`` segments allowed for the whole video.
+
+    Returns:
+        A new list of cleaned segment dicts (input is not mutated).
+    """
+    out: List[Dict[str, Any]] = []
+    t2v_used = 0
+    for i, seg in enumerate(segments or []):
+        s = dict(seg) if isinstance(seg, dict) else {}
+        s.setdefault("segment_index", i)
+        heading = str(s.get("heading", "")).strip()
+        narration = str(s.get("narration", "")).strip()
+
+        allow_t2v = t2v_used < max(0, int(max_t2v))
+        vtype = normalize_visual_type(s.get("visual_type"), allow_t2v=allow_t2v)
+
+        if vtype == "info_card":
+            card = sanitize_info_card_spec(s.get("info_card_spec"))
+            if card is None:
+                # Try to keep an info-card by synthesizing a title card, else
+                # fall back to an image if a prompt is available.
+                if heading or narration:
+                    card = _heading_to_title_spec(heading, narration[:80])
+                    s["info_card_spec"] = card
+                elif s.get("image_prompt"):
+                    vtype = "ken_burns_image"
+                else:
+                    card = _heading_to_title_spec(heading or "•")
+                    s["info_card_spec"] = card
+            else:
+                s["info_card_spec"] = card
+
+        if vtype in ("ken_burns_image", "t2v"):
+            s["info_card_spec"] = None
+            prompt = str(s.get("image_prompt") or "").strip()
+            if not prompt:
+                prompt = (heading or narration[:120] or "an abstract informative background").strip()
+            s["image_prompt"] = prompt
+            if vtype == "t2v":
+                t2v_used += 1
+
+        s["visual_type"] = vtype
+        out.append(s)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Planner component
+# ---------------------------------------------------------------------------
+class NarrativeAnalyzer:
+    """Segment a source article into a faithful narrated-explainer plan."""
+
+    INPUT_MAPPING = {
+        "source_text": ["source_text", "text", "story", "content", "article"],
+        "narration_language_preference": ["narration_language_preference", "language"],
+        "target_duration": ["target_duration"],
+    }
+
+    # Narration pacing heuristics (words/second) — matched to the segmented TTS
+    # designer so per-segment word budgets are consistent with spoken duration.
+    words_per_second = 2.4
+
+    @classmethod
+    def create_node(
+        cls,
+        name: str,
+        task_path: str,
+        *,
+        min_segments: int = 6,
+        max_segments: int = 20,
+        max_t2v: int = 2,
+        **config,
+    ) -> ChatNode:
+        """Factory: build the ``narrative_analysis`` ChatNode.
+
+        Args:
+            name: Node name (used for the on-disk cache filename).
+            task_path: Task directory for cache / versioning.
+            min_segments / max_segments: Bounds on the number of segments (a long
+                article may need many; capped to respect the recursion limit).
+            max_t2v: Global cap on text-to-video segments (cost control).
+
+        Returns:
+            A configured :class:`ChatNode`.
+        """
+        node = ChatNode(name, task_path)
+        node.prompt_template = NARRATIVE_ANALYSIS_TEMPLATE
+        node.output_structure = NarrativePlan
+
+        min_segments = max(1, int(min_segments))
+        max_segments = max(min_segments, int(max_segments))
+        max_t2v = max(0, int(max_t2v))
+
+        def custom_run(inputs: dict) -> dict:
+            return cls._custom_run(
+                node,
+                inputs,
+                min_segments=min_segments,
+                max_segments=max_segments,
+                max_t2v=max_t2v,
+            )
+
+        node.run = custom_run
+        return node
+
+    @classmethod
+    def _custom_run(
+        cls,
+        node: ChatNode,
+        inputs: dict,
+        *,
+        min_segments: int,
+        max_segments: int,
+        max_t2v: int,
+    ) -> dict:
+        source_text = cls._map_input(inputs, "source_text")
+        if not source_text or not str(source_text).strip():
+            raise ValueError("NarrativeAnalyzer requires non-empty source text")
+
+        target_duration = cls._map_input(inputs, "target_duration")
+        try:
+            target_duration = int(target_duration) if target_duration is not None else 90
+        except (TypeError, ValueError):
+            target_duration = 90
+
+        normalized_language, language_instruction = normalize_narration_language(
+            cls._map_input(inputs, "narration_language_preference")
+        )
+
+        # Per-segment word budget derived from the target duration spread across
+        # the (approximate) mid-point segment count. Bounded to sane values.
+        approx_segments = max(min_segments, min(max_segments, round(target_duration / 10) or min_segments))
+        per_seg_seconds = max(4.0, float(target_duration) / max(1, approx_segments))
+        target_words = max(12, int(per_seg_seconds * cls.words_per_second))
+        min_words = max(8, int(target_words * 0.6))
+        max_words = int(target_words * 1.8)
+
+        mapped_inputs = {
+            "source_text": str(source_text).strip(),
+            "narration_language": normalized_language,
+            "narration_language_instruction": language_instruction,
+            "min_segments": min_segments,
+            "max_segments": max_segments,
+            "max_t2v": max_t2v,
+            "min_words": min_words,
+            "max_words": max_words,
+        }
+
+        plan = cls._run_with_reflection(node, mapped_inputs)
+
+        # Deterministic post-processing: normalize visual dispatch + t2v cap.
+        segments = plan.get("segments") if isinstance(plan, dict) else None
+        cleaned = plan_visuals(segments or [], max_t2v=max_t2v)
+        # Re-index sequentially and cap the number of segments.
+        cleaned = cleaned[: max_segments]
+        for i, seg in enumerate(cleaned):
+            seg["segment_index"] = i
+
+        result = dict(plan) if isinstance(plan, dict) else {}
+        result["segments"] = cleaned
+        result.setdefault("language", normalized_language)
+        result["narration_language_preference"] = normalized_language
+        result["narration_language_instruction"] = language_instruction
+        result["segment_count"] = len(cleaned)
+        result["max_t2v"] = max_t2v
+        return result
+
+    @staticmethod
+    def _run_with_reflection(node: ChatNode, mapped_inputs: dict) -> dict:
+        """Bounded, fail-safe reflection loop around the segmentation call."""
+        structured_model = node.chat_model.with_structured_output(node.output_structure)
+
+        def generate(feedback):
+            base_prompt = node.prompt_template.format(**mapped_inputs)
+            if feedback:
+                base_prompt = f"{base_prompt}\n\nREVISION FEEDBACK:\n{feedback}"
+            result = structured_model.invoke(base_prompt)
+            return result.model_dump() if hasattr(result, "model_dump") else result
+
+        reflect_context = (
+            f"Narration language: {mapped_inputs.get('narration_language')}\n"
+            f"Segments expected: {mapped_inputs.get('min_segments')}-{mapped_inputs.get('max_segments')}\n"
+            f"Per-segment words: {mapped_inputs.get('min_words')}-{mapped_inputs.get('max_words')}\n"
+            "Faithfulness: cover the source end to end; do not drop key facts/numbers."
+        )
+        return reflect_and_improve(
+            kind="narrative_analysis",
+            generate=generate,
+            chat_model=node.chat_model,
+            context_text=reflect_context,
+        )
+
+    @classmethod
+    def _map_input(cls, inputs: dict, target_field: str) -> Optional[Any]:
+        possible_fields = cls.INPUT_MAPPING.get(target_field, [target_field])
+        for field in possible_fields:
+            if field in inputs and inputs[field] not in (None, ""):
+                return inputs[field]
+        return None
+
+
+__all__ = [
+    "VALID_VISUAL_TYPES",
+    "VALID_INFO_CARD_TYPES",
+    "NarrativeSegment",
+    "NarrativePlan",
+    "normalize_visual_type",
+    "sanitize_info_card_spec",
+    "plan_visuals",
+    "NarrativeAnalyzer",
+]
