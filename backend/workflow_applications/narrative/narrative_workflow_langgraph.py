@@ -408,10 +408,26 @@ def build_app(task_path: str = None, compile_graph: bool = True,
             return None
 
     def _generate_still_image(prompt: str, out_path: str, create_new_version: bool) -> Optional[str]:
-        """Generate a still image via the shared ImageNode (fail-safe)."""
+        """Generate a still image via the shared ImageNode (fail-safe).
+
+        This is a single-shot, per-segment use of the shared ImageNode: we pass a
+        SINGLE-element ``image_descriptions`` list, so ImageNode always enumerates
+        it at idx 0 and would internally register the result under a fixed
+        ``['sub_video_0', 'image_first']`` — clobbering segment 0's slot for every
+        Ken-Burns/t2v segment. The correct per-segment registration is done by the
+        caller via ``dvm.update_version([f'sub_video_{i}', ...])``. So we neutralize
+        the ImageNode's own DVM side effect here by temporarily detaching its DVM
+        (``update_data_version`` is a no-op when ``self.dvm`` is falsy) and restore
+        it afterwards. Ads/story keep the ImageNode's normal DVM behavior untouched.
+        """
+        saved_dvm = getattr(image_generator, 'dvm', None)
         try:
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
             image_generator._create_new_version = create_new_version
+            # Suppress the shared ImageNode's fixed-index (sub_video_0) DVM write
+            # for this single-shot per-segment call; the caller registers the
+            # correct sub_video_<i> entry itself.
+            image_generator.dvm = None
             node_inputs = {
                 '_force_execute': False,
                 '_create_new_version': create_new_version,
@@ -434,6 +450,9 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                 return out_path
         except Exception as e:
             print(f"⚠️ [visual_generation] image generation failed: {e}")
+        finally:
+            # Always restore so any other ImageNode use keeps normal DVM behavior.
+            image_generator.dvm = saved_dvm
         return out_path if os.path.exists(out_path) else None
 
     def _generate_t2v_clip(video_desc: str, image_path: str, idx: int,
