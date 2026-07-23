@@ -697,8 +697,30 @@ document.addEventListener('DOMContentLoaded', () => {
         const running = (status === 'running');
         workflowRunning = running;
         if (!isShowcaseProject) {
+            // Issue 2: Stop is enabled iff the workflow is actively running.
             stopBtn.disabled = !running;
             continueBtn.disabled = running;
+        }
+
+        // Issue 1: keep the legacy #workflow-status-bar in sync with the SSE
+        // snapshot so the 'Processing / Generating assets...' state can never
+        // remain stuck after a run ends. Map SSE status -> the shape expected
+        // by updateWorkflowStatusBar({running, status}).
+        if (typeof updateWorkflowStatusBar === 'function') {
+            let barState;
+            if (status === 'running') {
+                barState = { running: true, status: 'running' };
+            } else if (status === 'complete') {
+                barState = { running: false, status: 'completed' };
+            } else if (status === 'error') {
+                barState = { running: false, status: 'error' };
+            } else if (status === 'stopped') {
+                barState = { running: false, status: 'stopped' };
+            } else {
+                // idle / unknown -> hide the bar entirely.
+                barState = { running: false, status: 'idle' };
+            }
+            updateWorkflowStatusBar(barState);
         }
 
         // Refresh assets when the pipeline advanced or on any terminal state.
@@ -3722,9 +3744,14 @@ continueBtn.addEventListener('click', async () => {
             const response = await fetch(`/api/workflow-status/${taskId}${sourceParam}`);
             if (!response.ok) return;
             const status = await response.json();
-            stopBtn.disabled = !status.can_stop;
+            // Issue 2: enable Stop promptly if the workflow is running. A
+            // freshly-spawned subprocess may report running=true before
+            // can_stop flips, so drive Stop off `running` (with can_stop as a
+            // fallback) rather than can_stop alone.
+            const isRunning = !!status.running || status.status === 'running';
+            stopBtn.disabled = !(isRunning || status.can_stop);
             continueBtn.disabled = !status.can_continue;
-            workflowRunning = !!status.running;
+            workflowRunning = isRunning;
             updateWorkflowStatusBar(status);
         } catch (error) {
             console.error('Failed to read initial workflow status:', error);
