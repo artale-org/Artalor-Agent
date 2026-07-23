@@ -51,7 +51,8 @@
       "narration_volume": 0.60,
       "bgm_volume": 0.90,
       "normalize": true,
-      "fade_duration": 0.5
+      "fade_duration": 0.5,
+      "transition_duration": 0.4
     },
     "notes": {
       "video_volume": "Global video volume (used if video_volumes is not set)",

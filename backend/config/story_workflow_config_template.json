@@ -29,7 +29,8 @@
       "video_volume": 1.0,
       "narration_volume": 0.7,
       "normalize": true,
-      "fade_duration": 0.5
+      "fade_duration": 0.5,
+      "transition_duration": 0.4
     }
   },
   "critic": {

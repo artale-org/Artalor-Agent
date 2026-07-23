@@ -287,6 +287,39 @@ def _resolve_subtitle_font(preferred: str = None) -> Union[str, None]:
     return None
 
 
+# Sensible, short default for inter-clip cross-dissolves (seconds). Kept small so
+# transitions feel snappy rather than lingering; overridable via config
+# (``transition_duration``) or the ``ARTALOR_TRANSITION_DURATION`` env var.
+DEFAULT_TRANSITION_DURATION = 0.4
+
+
+def resolve_transition_duration(preferred=None, fallback=DEFAULT_TRANSITION_DURATION) -> float:
+    """Resolve the effective inter-clip crossfade length (seconds).
+
+    Single source of truth so the mux crossfade and any workflow-side per-segment
+    duration compensation (e.g. narrative's ``dur += fade``) always agree — a
+    mismatch would clip the last segment's narration tail. Precedence:
+
+    1. ``ARTALOR_TRANSITION_DURATION`` env override (operator knob),
+    2. the ``preferred`` value (e.g. config ``transition_duration``),
+    3. ``fallback`` (the sensible short default).
+
+    The result is clamped to a non-negative float; 0 disables transitions.
+    """
+    env_td = os.environ.get('ARTALOR_TRANSITION_DURATION')
+    if env_td is not None and str(env_td).strip() != '':
+        try:
+            return max(0.0, float(env_td))
+        except Exception:
+            print(f"⚠️ [VideoMux] Invalid ARTALOR_TRANSITION_DURATION={env_td!r}, ignoring")
+    val = preferred if preferred is not None else fallback
+    try:
+        val = float(val)
+    except Exception:
+        val = float(fallback)
+    return max(0.0, val)
+
+
 def _apply_crossfade_transitions(video_segments: list, fade_duration: float):
     """Concatenate ``video_segments`` with a crossfade transition between clips.
 
@@ -922,16 +955,12 @@ def mux_video_with_audio_segments(
     if not video_paths or not any(os.path.exists(vp) for vp in video_paths if vp):
         raise ValueError("No valid video paths provided")
 
-    # Resolve effective crossfade length: explicit transition_duration wins,
-    # else reuse fade_duration; clamp to a safe non-negative value.
-    if transition_duration is None:
-        transition_duration = fade_duration if fade_duration is not None else 0.4
-    try:
-        transition_duration = float(transition_duration)
-    except Exception:
-        transition_duration = 0.4
-    if transition_duration < 0:
-        transition_duration = 0.0
+    # Resolve effective crossfade length via the shared resolver so this matches
+    # any workflow-side per-segment duration compensation exactly (precedence:
+    # ARTALOR_TRANSITION_DURATION env > explicit transition_duration > fade_duration
+    # > 0.4 default). A mismatch would clip the last segment's narration tail.
+    _preferred = transition_duration if transition_duration is not None else fade_duration
+    transition_duration = resolve_transition_duration(_preferred)
     
     # Load valid videos
     video_segments = []

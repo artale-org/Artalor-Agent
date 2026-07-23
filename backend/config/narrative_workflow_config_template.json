@@ -30,6 +30,7 @@
       "narration_volume": 1.0,
       "normalize": true,
       "fade_duration": 0.4,
+      "transition_duration": 0.4,
       "subtitle_enable": true,
       "ken_burns_enable": true,
       "ken_burns_zoom": 0.1,
@@ -38,13 +39,16 @@
     }
   },
   "critic": {
-    "max_regenerate": 1
+    "max_regenerate": 1,
+    "duration_check": false
   },
   "narrative_settings": {
     "min_segments": 6,
     "max_segments": 40,
     "max_t2v": 2,
     "info_card_still_duration": 6.0,
+    "transition_duration": 0.4,
+    "final_tail_guard": 1.0,
     "language": "Chinese",
     "fidelity": "verbatim"
   },
@@ -60,6 +64,7 @@
     "example": "python narrative_workflow_langgraph.py --config my_config.json --text-file article.txt --task-path task_data/my_narrative --language Chinese --target-duration 120",
     "strategy": "Default strategy prefers info_card + ken_burns_image visuals; t2v is capped (narrative_settings.max_t2v) for cost control. Segments beyond the target duration are covered by more, shorter segments rather than dropping source content.",
     "subtitles": "subtitle_enable is on by default — burned-in captions are especially valuable for a factual explainer.",
-    "audio": "video_volume defaults to 0 (the visuals are cards/stills with no meaningful native audio); the narration track carries the video."
+    "audio": "video_volume defaults to 0 (the visuals are cards/stills with no meaningful native audio); the narration track carries the video.",
+    "critic": "critic.duration_check is false by default: narrative video length FOLLOWS the narration text (the whole script is spoken), so total duration is expected to differ from target_duration and must NOT trigger a full re-compose. The final critic still enforces not-empty / decodable-frames / not-black / has-audio guardrails regardless. Set duration_check to true only if you deliberately trim narration to hit target_duration."
   }
 }

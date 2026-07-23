@@ -743,7 +743,16 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         # every still clip's duration so the post-overlap video length still
         # covers the full narration, and give the final segment a little extra
         # tail so its audio never gets clipped.
-        fade = float(narrative_settings.get('transition_duration', 0.4))
+        #
+        # CRITICAL: this ``fade`` MUST equal the crossfade the mux actually applies,
+        # otherwise the compensation over/under-shoots and the last narration tail
+        # is clipped (or clips linger). Use the shared resolver so config
+        # (``narrative_settings.transition_duration``) and the
+        # ``ARTALOR_TRANSITION_DURATION`` env override drive BOTH sides identically.
+        from modules.tools.audio_gen import resolve_transition_duration
+        fade = resolve_transition_duration(
+            narrative_settings.get('transition_duration')
+        )
         tail_guard = float(narrative_settings.get('final_tail_guard', 1.0))
         slot_durations = list(state.get('segment_slot_durations') or [])
         n_seg = len(segments)
@@ -767,6 +776,21 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         state_with_options['frames'] = frames
         state_with_options['storyboard_frames'] = frames
         state_with_options['transition_duration'] = fade
+        # Force the edit node's mux to crossfade with the SAME resolved ``fade``
+        # used for the ``dur += fade`` compensation above. The VideoEditNode reads
+        # its params from ``_node_runtime_params['edit']['parameters']`` (a bare
+        # top-level ``transition_duration`` is ignored), so inject it there. This
+        # keeps the narration-not-cut invariant exact regardless of config/env.
+        try:
+            rp = dict(state_with_options.get('_node_runtime_params') or {})
+            edit_rp = dict(rp.get('edit') or {})
+            edit_params = dict(edit_rp.get('parameters') or {})
+            edit_params['transition_duration'] = fade
+            edit_rp['parameters'] = edit_params
+            rp['edit'] = edit_rp
+            state_with_options['_node_runtime_params'] = rp
+        except Exception as e:
+            print(f"⚠️ [video_editing] Could not inject transition_duration into edit params: {e}")
 
         result = video_editor(state_with_options)
         if isinstance(result, dict) and 'video_editing' in result:
