@@ -617,17 +617,36 @@ class NarrativeAnalyzer:
         # image showing up where segment 0's should be). Each segment must stay
         # visually distinct so its own narration is paired with its own visual.
         seen_sigs: set = set()
+        n_segments = len(segments) if segments else 0
         for i in range(n):
             # Reuse the LLM's per-segment visual choices, cycling if there are
             # more chunks than the LLM produced.
-            src_seg = segments[i % len(segments)] if segments else {}
+            src_seg = segments[i % n_segments] if segments else {}
             base = dict(src_seg) if isinstance(src_seg, dict) else {}
             base["segment_index"] = i
             base["narration"] = chunks[i]           # <-- verbatim source chunk
             base.setdefault("heading", "")
             base.setdefault("visual_type", "info_card")
 
-            # De-duplicate recycled visuals so each segment is distinct.
+            # A chunk is a TRUE 1:1 match with its LLM segment only for the first
+            # ``n_segments`` chunks (index i < n_segments). Beyond that the source
+            # produced more verbatim chunks than the planner emitted segments, so
+            # ``segments[i % n_segments]`` staples an ARBITRARY earlier segment's
+            # heading / info_card_spec / image_prompt onto whatever ~180-char chunk
+            # lands at index i — the on-screen heading/card then describes DIFFERENT
+            # content than the narration being spoken. For these recycled chunks,
+            # derive the visual from the chunk's OWN text (leading sentence -> title
+            # card; image/t2v -> prompt seeded by the chunk) so the still is
+            # self-consistent with its narration. The well-aligned prefix
+            # (i < n_segments) is left untouched. ``_distinguish_visual`` is reused
+            # because it already builds a fresh visual from the segment's narration.
+            recycled = i >= n_segments
+            if recycled:
+                base = cls._distinguish_visual(base, i)
+
+            # De-duplicate visuals so each segment is distinct (also catches any
+            # exact-duplicate that survives — e.g. two recycled chunks whose lead
+            # sentences collide, or an aligned prefix segment the LLM duplicated).
             sig = cls._visual_signature(base)
             if sig in seen_sigs:
                 base = cls._distinguish_visual(base, i)
