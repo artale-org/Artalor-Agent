@@ -172,20 +172,26 @@ FOR EACH SEGMENT PROVIDE
 - ``narration``: the faithful, detailed narration text for this segment, in the
   target language. This is what the TTS voice will speak.
 - ``visual_type``: one of info_card | ken_burns_image | t2v.
-- ``info_card_spec``: REQUIRED when visual_type is info_card, else null. It MUST
-  be a JSON object matching ONE of these shapes (dispatched on ``type``):
-    * {{"type":"title","title":"...","subtitle":"...","kicker":"..."}}
-    * {{"type":"bullets","heading":"...","items":["...", "..."],"ordered":false}}   (<= 6 items)
-    * {{"type":"table","heading":"...","columns":["A","B"],"rows":[["..","..],[..]]}}
-    * {{"type":"timeline","heading":"...","events":[{{"time":"..","label":".."}}]}}
-    * {{"type":"stat","value":"...","caption":"..."}}
-    * {{"type":"quote","text":"...","attribution":"..."}}
-  Choose the card shape that best fits the segment's information (a comparison ->
-  table; a sequence of dated events -> timeline; a single headline number ->
-  stat; a definition/section opener -> title; a list of points -> bullets; a
-  memorable line -> quote). Keep text concise and legible on screen.
+- When visual_type is ``info_card``, fill the FLAT card fields below (leave the
+  others empty). Choose ``card_type`` by the segment's information:
+  a comparison -> ``table``; a sequence of dated events -> ``timeline``; a single
+  headline number -> ``stat``; a section opener/definition -> ``title``; a list
+  of points -> ``bullets``; a memorable line -> ``quote``.
+    * ``card_type``: title | bullets | table | timeline | stat | quote
+    * ``card_title``: the card title/heading (title/bullets/table/timeline)
+    * ``card_subtitle``: optional subtitle for a title card
+    * ``card_items``: bullet lines for a bullets card (<= 6 short lines)
+    * ``card_columns``: column headers for a table card (e.g. ["", "OpenAI", "Anthropic"])
+    * ``card_rows``: table rows; EACH row is one string with cells joined by " | "
+      (e.g. "历史 Blob 跨轮 | 丢弃 | 保留")
+    * ``card_events``: timeline events; EACH is one string "time :: label"
+      (e.g. "2026年2月 :: Anthropic 公开指控三家公司")
+    * ``card_value`` / ``card_caption``: the big number + caption for a stat card
+    * ``card_text`` / ``card_caption``: the quote text + attribution for a quote card
+  Keep on-screen text concise and legible. Use the target language for prose;
+  keep proper nouns / technical terms as-is.
 - ``image_prompt``: REQUIRED when visual_type is ken_burns_image or t2v (else
-  null). A vivid, concrete visual description in ENGLISH suitable for an image /
+  empty). A vivid, concrete visual description in ENGLISH suitable for an image /
   video generator. When the segment carries key info, describe on-screen
   LABELS / captions to include so the visual still conveys information.
 

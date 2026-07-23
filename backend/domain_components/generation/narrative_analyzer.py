@@ -56,7 +56,15 @@ VALID_INFO_CARD_TYPES = ("title", "bullets", "table", "timeline", "stat", "quote
 
 
 class NarrativeSegment(BaseModel):
-    """A single narrated segment of the explainer video."""
+    """A single narrated segment of the explainer video.
+
+    NOTE on the info-card fields: OpenAI strict structured output rejects
+    free-form ``Dict[str, Any]`` (it requires ``additionalProperties: false`` on
+    every nested object). So the LLM fills FLAT, typed fields here and Python
+    assembles the actual N2 info-card spec via :func:`_flat_to_info_card_spec`.
+    Rows/events are encoded as simple strings ("a | b" / "time :: label") to stay
+    within strict-schema-friendly primitive list types.
+    """
 
     segment_index: int = Field(description="0-based order of the segment")
     heading: str = Field(default="", description="Short on-screen title for the segment")
@@ -65,13 +73,36 @@ class NarrativeSegment(BaseModel):
         default="info_card",
         description="One of info_card | ken_burns_image | t2v",
     )
-    info_card_spec: Optional[Dict[str, Any]] = Field(
-        default=None,
-        description="Info-card spec (N2 schema) when visual_type is info_card, else null",
+    # --- flat info-card fields (used when visual_type == info_card) ---
+    card_type: str = Field(
+        default="title",
+        description="Info-card kind: title | bullets | table | timeline | stat | quote",
     )
-    image_prompt: Optional[str] = Field(
-        default=None,
-        description="Image/video prompt when visual_type is ken_burns_image or t2v, else null",
+    card_title: str = Field(default="", description="Card title/heading (title/bullets/table/timeline)")
+    card_subtitle: str = Field(default="", description="Optional subtitle/kicker for a title card")
+    card_items: List[str] = Field(
+        default_factory=list,
+        description="Bullet points for a 'bullets' card (<=6 short lines)",
+    )
+    card_columns: List[str] = Field(
+        default_factory=list,
+        description="Column headers for a 'table' card",
+    )
+    card_rows: List[str] = Field(
+        default_factory=list,
+        description="Table rows for a 'table' card; each row is cells joined by ' | '",
+    )
+    card_events: List[str] = Field(
+        default_factory=list,
+        description="Timeline events for a 'timeline' card; each is 'time :: label'",
+    )
+    card_value: str = Field(default="", description="Big value for a 'stat' card")
+    card_caption: str = Field(default="", description="Caption for a 'stat' card / attribution for a 'quote'")
+    card_text: str = Field(default="", description="Quote text for a 'quote' card")
+    # --- image/video prompt (used when visual_type is ken_burns_image or t2v) ---
+    image_prompt: str = Field(
+        default="",
+        description="Image/video prompt when visual_type is ken_burns_image or t2v, with any KEY INFO/labels to show",
     )
 
 
@@ -82,6 +113,68 @@ class NarrativePlan(BaseModel):
     summary: str = Field(default="", description="1-2 sentence description of the video")
     language: str = Field(default=NARRATIVE_LANGUAGE_DEFAULT, description="Narration language used")
     segments: List[NarrativeSegment] = Field(description="Ordered list of narrated segments")
+
+
+def _flat_to_info_card_spec(seg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Assemble an N2 info-card spec dict from a segment's FLAT card_* fields.
+
+    Returns a spec dict suitable for :func:`sanitize_info_card_spec`, or ``None``
+    if there is not enough content (caller falls back to a title card / image).
+    Never raises.
+    """
+    try:
+        ctype = str(seg.get("card_type", "") or "title").strip().lower()
+        title = str(seg.get("card_title", "") or seg.get("heading", "")).strip()
+        if ctype == "title":
+            spec: Dict[str, Any] = {"type": "title", "title": title or "•"}
+            if str(seg.get("card_subtitle", "")).strip():
+                spec["subtitle"] = seg["card_subtitle"].strip()
+            return spec
+        if ctype == "bullets":
+            items = [str(i).strip() for i in (seg.get("card_items") or []) if str(i).strip()][:6]
+            if not items:
+                return None
+            return {"type": "bullets", "heading": title, "items": items}
+        if ctype == "table":
+            cols = [str(c).strip() for c in (seg.get("card_columns") or []) if str(c).strip()]
+            rows = []
+            for r in (seg.get("card_rows") or []):
+                cells = [c.strip() for c in str(r).split("|")]
+                if any(cells):
+                    rows.append(cells)
+            if not cols or not rows:
+                return None
+            return {"type": "table", "heading": title, "columns": cols, "rows": rows}
+        if ctype == "timeline":
+            events = []
+            for e in (seg.get("card_events") or []):
+                parts = str(e).split("::", 1)
+                if len(parts) == 2 and (parts[0].strip() or parts[1].strip()):
+                    events.append({"time": parts[0].strip(), "label": parts[1].strip()})
+                elif str(e).strip():
+                    events.append({"time": "", "label": str(e).strip()})
+            if not events:
+                return None
+            return {"type": "timeline", "heading": title, "events": events}
+        if ctype == "stat":
+            val = str(seg.get("card_value", "")).strip()
+            if not val:
+                return None
+            spec = {"type": "stat", "value": val}
+            if str(seg.get("card_caption", "")).strip():
+                spec["caption"] = seg["card_caption"].strip()
+            return spec
+        if ctype == "quote":
+            txt = str(seg.get("card_text", "")).strip()
+            if not txt:
+                return None
+            spec = {"type": "quote", "text": txt}
+            if str(seg.get("card_caption", "")).strip():
+                spec["attribution"] = seg["card_caption"].strip()
+            return spec
+    except Exception:
+        return None
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +310,8 @@ def plan_visuals(
         vtype = normalize_visual_type(s.get("visual_type"), allow_t2v=allow_t2v)
 
         if vtype == "info_card":
-            card = sanitize_info_card_spec(s.get("info_card_spec"))
+            # Assemble the N2 spec from the LLM's flat card_* fields, then guard it.
+            card = sanitize_info_card_spec(s.get("info_card_spec") or _flat_to_info_card_spec(s))
             if card is None:
                 # Try to keep an info-card by synthesizing a title card, else
                 # fall back to an image if a prompt is available.
