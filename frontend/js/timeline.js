@@ -124,13 +124,21 @@ export function readSegmentNarration(seg) {
  * @param {object|null} storyboard   loaded storyboard_design_v1.json
  * @param {object|null} monologue    loaded segmented_monologue_design_v1.json
  * @param {number} [defaultDuration] fallback per-segment seconds (default 3)
+ * @param {Array<number>|null} [durations] AUTHORITATIVE per-segment video slot
+ *   seconds (voiceover_v1.json.segment_slot_durations), IN ORDER, one per
+ *   segment. When present, these OVERRIDE the frame/timing_notes/default
+ *   duration so the timeline's cumulative start/end times line up with the
+ *   real final_complete_video_v1.mp4 playback (these already include the
+ *   crossfade/tail compensation the mux applies). Missing / non-finite / zero
+ *   entries fall back to the previously-resolved duration for that segment, so
+ *   older tasks and ad/story projects without this file are unaffected.
  * @returns {{segments: Array, totalDuration: number}}
  *   each segment: {index, frameId, subVideoIndex, sceneType, shotType,
  *                  transition, cameraMovement, textOverlay, videoDescription,
  *                  firstImageDescription, lastImageDescription, duration,
  *                  startTime, endTime, narration}
  */
-export function buildTimelineModel(storyboard, monologue, defaultDuration = 3) {
+export function buildTimelineModel(storyboard, monologue, defaultDuration = 3, durations = null) {
     const frames = extractFrames(storyboard);
     const segments = extractSegments(monologue);
 
@@ -162,6 +170,19 @@ export function buildTimelineModel(storyboard, monologue, defaultDuration = 3) {
             narrationByIndex.get(frameId - 1) || (isFrame ? null : item);
         if (dur == null && seg) dur = parseDurationSeconds(seg.timing_notes);
         if (dur == null) dur = defaultDuration;
+
+        // AUTHORITATIVE OVERRIDE: real per-segment video slot seconds from
+        // voiceover_v1.json.segment_slot_durations. These already fold in the
+        // crossfade/tail compensation, so their cumulative sums match where
+        // each segment actually starts in final_complete_video_v1.mp4. Only
+        // override when a finite, positive value exists for this segment;
+        // otherwise keep the fallback so ad/story/older tasks don't regress.
+        if (Array.isArray(durations)) {
+            const real = durations[i];
+            if (typeof real === 'number' && isFinite(real) && real > 0) {
+                dur = real;
+            }
+        }
 
         const startTime = cursor;
         cursor += dur;
@@ -317,11 +338,14 @@ export class StoryboardTimeline {
      * @param {object|null} params.storyboard
      * @param {object|null} params.monologue
      * @param {string} params.taskId
+     * @param {Array<number>|null} [params.durations]  authoritative per-segment
+     *   video slot seconds (voiceover_v1.json.segment_slot_durations); when
+     *   present, timeline start/end times track the real final video.
      */
-    render({ storyboard, monologue, taskId }) {
+    render({ storyboard, monologue, taskId, durations }) {
         if (!this.host) return;
         if (taskId) this.taskId = taskId;
-        const built = buildTimelineModel(storyboard, monologue);
+        const built = buildTimelineModel(storyboard, monologue, 3, durations || null);
         this.model = built.segments;
         this.totalDuration = built.totalDuration;
         this.weights = computeTileWeights(this.model);

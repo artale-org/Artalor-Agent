@@ -440,19 +440,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let storyboard = null;
         let monologue = null;
+        let voiceover = null;
         try {
-            [storyboard, monologue] = await Promise.all([
+            [storyboard, monologue, voiceover] = await Promise.all([
                 loadFirstJson(['storyboard_design_v1.json']),
                 loadFirstJson([
                     'segmented_monologue_design_v1.json',
                     'story_segmented_tts_text_v1.json',
                     'narrative_analysis_v1.json',
                 ]),
+                // AUTHORITATIVE per-segment video slot durations. The workflow
+                // persists these in audios/voiceover_v1.json; cumulative sums of
+                // segment_slot_durations give the real per-segment start times in
+                // final_complete_video_v1.mp4 (they already fold in crossfade/tail
+                // compensation). Absent for older tasks and most ad/story
+                // projects -> null -> timeline keeps its existing fallback.
+                loadFirstJson(['audios/voiceover_v1.json']),
             ]);
         } catch (e) {
             console.warn('Timeline sidecar load failed (non-fatal):', e);
         }
-        ctrl.render({ storyboard, monologue, taskId });
+        const slotDurations = (voiceover && Array.isArray(voiceover.segment_slot_durations))
+            ? voiceover.segment_slot_durations
+            : null;
+        ctrl.render({ storyboard, monologue, taskId, durations: slotDurations });
         timelineModel = ctrl.model || [];
         timelineLoaded = timelineModel.length > 0;
 
