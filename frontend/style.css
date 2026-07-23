@@ -211,7 +211,8 @@ textarea::placeholder {
 }
 
 #generate-btn,
-#generate-story-btn {
+#generate-story-btn,
+#generate-narrative-btn {
     background: linear-gradient(45deg, #6a11cb 0%, #2575fc 100%);
     border: none;
     border-radius: 8px;
@@ -226,12 +227,14 @@ textarea::placeholder {
 }
 
 #generate-btn:hover,
-#generate-story-btn:hover {
+#generate-story-btn:hover,
+#generate-narrative-btn:hover {
     filter: brightness(1.2);
 }
 
 #generate-btn:disabled,
-#generate-story-btn:disabled {
+#generate-story-btn:disabled,
+#generate-narrative-btn:disabled {
     cursor: not-allowed;
     opacity: 0.5;
 }
@@ -241,6 +244,7 @@ textarea::placeholder {
     margin-top: 20px;
     display: flex;
     flex-direction: row;
+    align-items: flex-start;
     gap: 16px;
 }
 
@@ -2349,7 +2353,8 @@ textarea::placeholder {
     }
 
     #generate-btn,
-    #generate-story-btn {
+    #generate-story-btn,
+    #generate-narrative-btn {
         padding: 8px 14px;
         font-size: 14px;
     }
@@ -2941,12 +2946,12 @@ html.reduced-motion #particles-js { display: none !important; }
 .file-preview-remove:hover { background: rgba(239, 68, 68, 0.12); color: #ef4444; }
 
 /* Make the primary CTA read as the clear next step. */
-#generate-btn, #generate-story-btn {
+#generate-btn, #generate-story-btn, #generate-narrative-btn {
     font-weight: 600;
     letter-spacing: 0.2px;
     box-shadow: 0 4px 14px rgba(106, 17, 203, 0.3);
 }
-#generate-btn:hover, #generate-story-btn:hover {
+#generate-btn:hover, #generate-story-btn:hover, #generate-narrative-btn:hover {
     box-shadow: 0 6px 20px rgba(106, 17, 203, 0.42);
     transform: translateY(-1px);
 }
