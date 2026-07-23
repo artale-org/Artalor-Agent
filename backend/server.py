@@ -1034,6 +1034,7 @@ def generate_narrative():
         ]
 
         env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'
         if user_openai_api_key:
             env['OPENAI_API_KEY'] = user_openai_api_key
         if user_replicate_api_token:

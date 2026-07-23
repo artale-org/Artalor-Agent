@@ -68,5 +68,5 @@ class ProgressIndicator:
 
     def next_print(self, comment=''):
         data = ' '.join([self.prefix, comment])
-        print(f'\r{data}{self.ind_show[self.ind]}', end='')
+        print(f'\r{data}{self.ind_show[self.ind]}', end='', flush=True)
         self.ind = (self.ind + 1) % len(self.ind_show)
