@@ -287,6 +287,60 @@ def _resolve_subtitle_font(preferred: str = None) -> Union[str, None]:
     return None
 
 
+# --- Subtitle sizing / positioning defaults (env + param overridable) -------
+# Historically captions used font_size = height * 0.055 with a bottom margin of
+# height * 0.08. That was both too large (long CJK narration lines overflowed
+# the frame and got clipped at the bottom edge) and sat too high. We now render
+# captions at ~0.5x that size and drop them closer to the bottom so the FULL
+# text wraps and fits. All three knobs are env/param overridable for tuning
+# without code edits.
+DEFAULT_SUBTITLE_SCALE = 0.5          # multiplier applied to the auto-derived base size
+DEFAULT_SUBTITLE_BOTTOM_MARGIN = 0.03  # bottom margin as a fraction of frame height
+DEFAULT_SUBTITLE_MODE = "static"      # 'static' | 'scroll'
+_SUBTITLE_BASE_HEIGHT_FRACTION = 0.055  # base auto font size before scaling
+
+
+def _resolve_subtitle_scale(preferred=None) -> float:
+    """Resolve the subtitle font scale multiplier (env > param > default)."""
+    env = os.environ.get("ARTALOR_SUBTITLE_SCALE")
+    if env is not None and str(env).strip() != "":
+        try:
+            return max(0.1, min(4.0, float(env)))
+        except Exception:
+            print(f"⚠️ [VideoMux] Invalid ARTALOR_SUBTITLE_SCALE={env!r}, ignoring")
+    if preferred is not None:
+        try:
+            return max(0.1, min(4.0, float(preferred)))
+        except Exception:
+            print(f"⚠️ [VideoMux] Invalid subtitle_scale={preferred!r}, ignoring")
+    return DEFAULT_SUBTITLE_SCALE
+
+
+def _resolve_subtitle_bottom_margin(preferred=None) -> float:
+    """Resolve the caption bottom margin as a fraction of frame height."""
+    env = os.environ.get("ARTALOR_SUBTITLE_BOTTOM_MARGIN")
+    if env is not None and str(env).strip() != "":
+        try:
+            return max(0.0, min(0.45, float(env)))
+        except Exception:
+            print(f"⚠️ [VideoMux] Invalid ARTALOR_SUBTITLE_BOTTOM_MARGIN={env!r}, ignoring")
+    if preferred is not None:
+        try:
+            return max(0.0, min(0.45, float(preferred)))
+        except Exception:
+            print(f"⚠️ [VideoMux] Invalid subtitle_bottom_margin={preferred!r}, ignoring")
+    return DEFAULT_SUBTITLE_BOTTOM_MARGIN
+
+
+def _resolve_subtitle_mode(preferred=None) -> str:
+    """Resolve caption mode ('static' | 'scroll'); env > param > default."""
+    val = os.environ.get("ARTALOR_SUBTITLE_MODE")
+    if not val or str(val).strip() == "":
+        val = preferred
+    val = str(val).strip().lower() if val else DEFAULT_SUBTITLE_MODE
+    return val if val in ("static", "scroll") else DEFAULT_SUBTITLE_MODE
+
+
 # Sensible, short default for inter-clip cross-dissolves (seconds). Kept small so
 # transitions feel snappy rather than lingering; overridable via config
 # (``transition_duration``) or the ``ARTALOR_TRANSITION_DURATION`` env var.
@@ -898,29 +952,160 @@ def build_card_clip(
         return None
 
 
+def _wrap_caption_text(text: str, font, max_width: int) -> str:
+    """Word/character wrap ``text`` so each rendered line fits within ``max_width``.
+
+    Uses the actual PIL font metrics so CJK (no spaces) and Latin (spaces) both
+    wrap correctly — moviepy's own ``method='caption'`` wrapping can under-wrap
+    long CJK runs, leaving text overflowing the frame width. We greedily pack
+    characters/words up to ``max_width`` px. Best-effort: on any error we return
+    the original text unchanged (caller still renders something).
+    """
+    try:
+        from PIL import ImageDraw, Image as _PILImage
+
+        probe = ImageDraw.Draw(_PILImage.new("RGB", (8, 8)))
+
+        def _w(s: str) -> int:
+            try:
+                bb = probe.textbbox((0, 0), s, font=font)
+                return bb[2] - bb[0]
+            except Exception:
+                return len(s) * (getattr(font, "size", 12))
+
+        lines = []
+        for raw_line in str(text).replace("\r", "").split("\n"):
+            if raw_line.strip() == "":
+                lines.append("")
+                continue
+            has_spaces = " " in raw_line
+            units = raw_line.split(" ") if has_spaces else list(raw_line)
+            sep = " " if has_spaces else ""
+            cur = ""
+            for u in units:
+                candidate = (cur + sep + u) if cur else u
+                if cur and _w(candidate) > max_width:
+                    lines.append(cur)
+                    cur = u
+                else:
+                    cur = candidate
+            if cur:
+                lines.append(cur)
+        return "\n".join(lines) if lines else str(text)
+    except Exception:
+        return str(text)
+
+
+def _render_caption_image(
+    text: str,
+    font_path: str,
+    font_size: int,
+    box_width: int,
+    *,
+    max_height: int = None,
+    stroke_width: int = None,
+    bg_alpha: int = 140,
+    pad: int = None,
+):
+    """Render a wrapped, centered caption to an RGBA numpy array (PIL-based).
+
+    Produces a semi-transparent rounded-ish background box with white,
+    black-stroked text. Wraps to fit ``box_width`` and, if ``max_height`` is
+    given, drops trailing lines that would overflow (so the caption never runs
+    off the top/bottom of the frame). Returns ``(numpy_rgba, (w, h))`` or
+    ``None`` on any failure.
+    """
+    try:
+        import numpy as _np
+        from PIL import Image, ImageDraw, ImageFont
+
+        font = ImageFont.truetype(font_path, int(font_size))
+        if stroke_width is None:
+            stroke_width = max(1, int(font_size) // 18)
+        if pad is None:
+            pad = max(6, int(font_size) * 0.35)
+        pad = int(pad)
+
+        inner_w = max(10, int(box_width) - 2 * pad)
+        wrapped = _wrap_caption_text(text, font, inner_w)
+        lines = wrapped.split("\n")
+
+        probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+        ascent, descent = font.getmetrics()
+        line_h = ascent + descent + max(2, int(font_size) * 0.18)
+        line_h = int(line_h)
+
+        # Clamp number of lines so the box fits above the bottom edge.
+        if max_height:
+            max_lines = max(1, int((int(max_height) - 2 * pad) // line_h))
+            if len(lines) > max_lines:
+                lines = lines[:max_lines]
+
+        # Measure widest line for a snug box.
+        widest = 0
+        for ln in lines:
+            try:
+                bb = probe.textbbox((0, 0), ln, font=font, stroke_width=stroke_width)
+                widest = max(widest, bb[2] - bb[0])
+            except Exception:
+                widest = max(widest, len(ln) * int(font_size))
+        box_w = min(int(box_width), widest + 2 * pad)
+        box_w = max(box_w, 2 * pad + 1)
+        box_h = len(lines) * line_h + 2 * pad
+
+        img = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([0, 0, box_w - 1, box_h - 1], fill=(0, 0, 0, int(bg_alpha)))
+
+        y = pad
+        for ln in lines:
+            try:
+                bb = probe.textbbox((0, 0), ln, font=font, stroke_width=stroke_width)
+                lw = bb[2] - bb[0]
+            except Exception:
+                lw = len(ln) * int(font_size)
+            x = (box_w - lw) // 2
+            draw.text(
+                (x, y), ln, font=font, fill=(255, 255, 255, 255),
+                stroke_width=stroke_width, stroke_fill=(0, 0, 0, 255),
+            )
+            y += line_h
+        return _np.array(img), (box_w, box_h)
+    except Exception as e:
+        print(f"⚠️ [VideoMux] Caption image render failed: {e}")
+        return None
+
+
 def _build_subtitle_clips(
     subtitle_texts: list,
     segment_windows: list,
     video_size: tuple,
     font: str = None,
     font_size: int = None,
+    *,
+    scale: float = None,
+    bottom_margin: float = None,
+    mode: str = None,
 ) -> list:
-    """Build timed :class:`TextClip` caption overlays for each segment.
+    """Build timed caption overlays for each segment (static or scrolling).
 
-    Each caption is bottom-positioned with a readable stroke + semi-transparent
-    background box and shown for the duration of its segment. Any individual
-    caption that fails to render is skipped (returns whatever succeeded), and a
-    missing font makes the whole feature no-op — captions never crash the render.
+    Captions are rendered as PIL images (wrapped to the frame width so the FULL
+    narration line is visible — no truncation/overflow) with a readable stroke +
+    semi-transparent background box, then placed as :class:`ImageClip` overlays.
 
-    Args:
-        subtitle_texts: per-segment caption strings (aligned with segments).
-        segment_windows: list of ``(start, end)`` times (seconds) on the final timeline.
-        video_size: ``(width, height)`` of the composed video.
-        font: optional explicit TrueType font path.
-        font_size: optional caption font size; auto-derived from height if None.
+    Two modes:
 
-    Returns:
-        List of positioned/timed ``TextClip`` overlays (possibly empty).
+    * ``static`` (default): bottom-anchored, multi-line, positioned close to the
+      bottom edge (``bottom_margin`` fraction of height). The number of lines is
+      clamped so the box always fits above the bottom edge.
+    * ``scroll``: a bottom "news ticker" — the caption image scrolls right→left
+      across the segment's duration via ``with_position`` as a function of ``t``.
+
+    Sizing: the base font size is ``height * 0.055`` (unless ``font_size`` is set
+    explicitly), multiplied by ``scale`` (default 0.5 → ~half the old size).
+
+    Any individual caption that fails to render is skipped; a missing font makes
+    the whole feature a no-op. Captions never crash the render.
     """
     if not subtitle_texts or not segment_windows:
         return []
@@ -930,15 +1115,31 @@ def _build_subtitle_clips(
         return []
 
     try:
-        from moviepy import TextClip
+        from moviepy import ImageClip
     except Exception as e:
-        print(f"⚠️ [VideoMux] TextClip unavailable; skipping captions: {e}")
+        print(f"⚠️ [VideoMux] ImageClip unavailable; skipping captions: {e}")
         return []
 
     width, height = int(video_size[0]), int(video_size[1])
-    fsize = int(font_size) if font_size else max(20, int(height * 0.055))
+    eff_scale = _resolve_subtitle_scale(scale)
+    eff_margin_frac = _resolve_subtitle_bottom_margin(bottom_margin)
+    eff_mode = _resolve_subtitle_mode(mode)
+
+    if font_size:
+        fsize = max(10, int(int(font_size) * eff_scale))
+    else:
+        fsize = max(12, int(height * _SUBTITLE_BASE_HEIGHT_FRACTION * eff_scale))
+
     box_width = int(width * 0.9)
-    bottom_margin = int(height * 0.08)
+    bottom_margin_px = int(height * eff_margin_frac)
+    # Cap the caption band so multi-line text always fits above the bottom edge.
+    max_band_h = max(fsize * 2, int(height * 0.45))
+    stroke_width = max(1, fsize // 18)
+
+    print(
+        f"📝 [VideoMux] Subtitles: mode={eff_mode} scale={eff_scale} "
+        f"font_size={fsize}px bottom_margin={bottom_margin_px}px (h={height})"
+    )
 
     overlays = []
     for text, window in zip(subtitle_texts, segment_windows):
@@ -952,44 +1153,53 @@ def _build_subtitle_clips(
         if dur <= 0.05:
             continue
         caption = str(text).strip()
+
         try:
-            tc = TextClip(
-                text=caption,
-                font=font_path,
-                font_size=fsize,
-                color="white",
-                stroke_color="black",
-                stroke_width=max(1, fsize // 20),
-                bg_color=(0, 0, 0, 140),  # semi-transparent black box (RGBA)
-                method="caption",
-                text_align="center",
-                size=(box_width, None),
-            )
-            tc = (
-                tc.with_start(start)
-                .with_duration(dur)
-                .with_position(("center", height - tc.h - bottom_margin))
-            )
-            overlays.append(tc)
+            if eff_mode == "scroll":
+                # Single-line image (very wide box so it never wraps) that
+                # scrolls right->left across the frame during the segment.
+                one_line = caption.replace("\n", "  ")
+                rendered = _render_caption_image(
+                    one_line, font_path, fsize,
+                    box_width=max(width * 8, len(one_line) * fsize * 2),
+                    stroke_width=stroke_width,
+                )
+                if not rendered:
+                    continue
+                arr, (bw, bh) = rendered
+                y_pos = height - bh - bottom_margin_px
+                clip = ImageClip(arr, transparent=True).with_start(start).with_duration(dur)
+
+                travel = float(width + bw)
+                speed = travel / max(0.1, dur)  # px/s so the text fully crosses
+
+                def _pos(t, _bw=bw, _y=y_pos, _speed=speed):
+                    return (int(width - _speed * t), _y)
+
+                clip = clip.with_position(_pos)
+                overlays.append(clip)
+            else:
+                rendered = _render_caption_image(
+                    caption, font_path, fsize, box_width,
+                    max_height=max_band_h, stroke_width=stroke_width,
+                )
+                if not rendered:
+                    continue
+                arr, (bw, bh) = rendered
+                y_pos = max(0, height - bh - bottom_margin_px)
+                clip = (
+                    ImageClip(arr, transparent=True)
+                    .with_start(start)
+                    .with_duration(dur)
+                    .with_position(("center", y_pos))
+                )
+                overlays.append(clip)
         except Exception as e:
-            # Fall back to a plain (no background) caption for this segment only.
-            try:
-                tc = TextClip(
-                    text=caption, font=font_path, font_size=fsize,
-                    color="white", stroke_color="black",
-                    stroke_width=max(1, fsize // 20), method="caption",
-                    text_align="center", size=(box_width, None),
-                )
-                tc = (
-                    tc.with_start(start).with_duration(dur)
-                    .with_position(("center", height - tc.h - bottom_margin))
-                )
-                overlays.append(tc)
-            except Exception as e2:
-                print(f"⚠️ [VideoMux] Skipping caption '{caption[:30]}...': {e2 or e}")
-                continue
+            print(f"⚠️ [VideoMux] Skipping caption '{caption[:30]}...': {e}")
+            continue
+
     if overlays:
-        print(f"📝 [VideoMux] Built {len(overlays)} subtitle overlay(s)")
+        print(f"📝 [VideoMux] Built {len(overlays)} subtitle overlay(s) [{eff_mode}]")
     return overlays
 
 
@@ -1035,6 +1245,9 @@ def mux_video_with_audio_segments(
     subtitle_texts: list = None,
     subtitle_font: str = None,
     subtitle_font_size: int = None,
+    subtitle_scale: float = None,
+    subtitle_bottom_margin: float = None,
+    subtitle_mode: str = None,
     narration_target_rms: float = 0.12,
     video_target_rms: float = 0.10,
     bgm_target_rms: float = 0.08,
@@ -1074,6 +1287,15 @@ def mux_video_with_audio_segments(
         subtitle_texts: per-segment caption strings aligned with ``video_paths``.
         subtitle_font: optional explicit TrueType font path for captions.
         subtitle_font_size: optional caption font size (auto-derived from height if None).
+        subtitle_scale: multiplier applied to the (auto or explicit) font size
+                      (default 0.5 -> ~half the old size so full text fits). Env:
+                      ``ARTALOR_SUBTITLE_SCALE``.
+        subtitle_bottom_margin: caption bottom margin as a fraction of frame
+                      height (default 0.03 -> sits low near the bottom). Env:
+                      ``ARTALOR_SUBTITLE_BOTTOM_MARGIN``.
+        subtitle_mode: ``'static'`` (default, bottom multi-line block) or
+                      ``'scroll'`` (bottom right->left news-ticker marquee). Env:
+                      ``ARTALOR_SUBTITLE_MODE``.
         narration_target_rms / video_target_rms / bgm_target_rms: RMS normalization
                       targets controlling relative loudness (narration loudest so it
                       stays audible above ambient video + BGM).
@@ -1451,6 +1673,9 @@ def mux_video_with_audio_segments(
                 video_size=final_video.size,
                 font=subtitle_font,
                 font_size=subtitle_font_size,
+                scale=subtitle_scale,
+                bottom_margin=subtitle_bottom_margin,
+                mode=subtitle_mode,
             )
             if overlays:
                 base_audio = final_video.audio

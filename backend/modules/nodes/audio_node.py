@@ -242,6 +242,9 @@ class VideoEditNode(ToolNode):
         self.subtitle_enable = True     # burn narration text as bottom captions (default ON)
         self.subtitle_font = None       # optional explicit TrueType font path
         self.subtitle_font_size = None  # None -> auto-derive from video height
+        self.subtitle_scale = 0.5       # multiplier on the (auto/explicit) size (~half = full text fits)
+        self.subtitle_bottom_margin = 0.03  # bottom margin as a fraction of frame height (lower = closer to bottom)
+        self.subtitle_mode = 'static'   # 'static' | 'scroll' (bottom right->left ticker)
         # E1 editor enhancements (professional-ad features)
         self.transition_style = None    # global override style (dissolve/slide/zoom/fadeblack/cut); None -> per-frame from storyboard
         self.ken_burns_enable = True    # synthesize pan/zoom clips for missing/failed segment videos
@@ -360,6 +363,9 @@ class VideoEditNode(ToolNode):
                 subtitle_texts=subtitle_texts,
                 subtitle_font=self.subtitle_font,
                 subtitle_font_size=self.subtitle_font_size,
+                subtitle_scale=self.subtitle_scale,
+                subtitle_bottom_margin=self.subtitle_bottom_margin,
+                subtitle_mode=self.subtitle_mode,
                 transition_styles=transition_styles,
                 intro_card=intro_card,
                 outro_card=outro_card,
@@ -378,6 +384,9 @@ class VideoEditNode(ToolNode):
                 'subtitle_enable': self.subtitle_enable,
                 'subtitle_font': self.subtitle_font,
                 'subtitle_font_size': self.subtitle_font_size,
+                'subtitle_scale': self.subtitle_scale,
+                'subtitle_bottom_margin': self.subtitle_bottom_margin,
+                'subtitle_mode': self.subtitle_mode,
                 'subtitle_texts': subtitle_texts,
                 'transition_style': self.transition_style,
                 'transition_styles': transition_styles,
@@ -795,6 +804,9 @@ class VideoEditNode(ToolNode):
             'subtitle_enable': {'type': 'boolean', 'default': True, 'description': 'Burn narration text as bottom captions (default ON; set false to disable)'},
             'subtitle_font': {'type': 'string', 'default': None, 'description': 'Optional explicit TrueType font path for captions'},
             'subtitle_font_size': {'type': 'integer', 'default': None, 'description': 'Caption font size (auto-derived from video height if unset)'},
+            'subtitle_scale': {'type': 'float', 'default': 0.5, 'range': [0.1, 4.0], 'description': 'Multiplier on the (auto/explicit) caption font size; 0.5 = half size so long lines fully fit'},
+            'subtitle_bottom_margin': {'type': 'float', 'default': 0.03, 'range': [0.0, 0.45], 'description': 'Caption bottom margin as a fraction of frame height (smaller = text sits lower/closer to bottom)'},
+            'subtitle_mode': {'type': 'string', 'default': 'static', 'description': "Caption mode: 'static' (bottom multi-line block) or 'scroll' (bottom right->left news-ticker marquee)"},
             'transition_style': {'type': 'string', 'default': None, 'description': 'Global transition-style override (dissolve/slide/zoom/fadeblack/cut); None -> map per-frame storyboard transition'},
             'ken_burns_enable': {'type': 'boolean', 'default': True, 'description': 'Synthesize a pan/zoom clip from a segment first/last frame image when its rendered video is missing/failed'},
             'ken_burns_zoom': {'type': 'float', 'default': 0.12, 'range': [0.02, 0.4], 'description': 'Fractional zoom for Ken Burns fallback clips'},
@@ -842,6 +854,22 @@ class VideoEditNode(ToolNode):
                     self.subtitle_font_size = int(sfs)
                 except (TypeError, ValueError):
                     print(f"⚠️ [VideoEditNode] Invalid subtitle_font_size: {sfs}, ignoring")
+        if 'subtitle_scale' in params and params['subtitle_scale'] is not None:
+            try:
+                self.subtitle_scale = float(params['subtitle_scale'])
+            except (TypeError, ValueError):
+                print(f"⚠️ [VideoEditNode] Invalid subtitle_scale: {params['subtitle_scale']}, ignoring")
+        if 'subtitle_bottom_margin' in params and params['subtitle_bottom_margin'] is not None:
+            try:
+                self.subtitle_bottom_margin = float(params['subtitle_bottom_margin'])
+            except (TypeError, ValueError):
+                print(f"⚠️ [VideoEditNode] Invalid subtitle_bottom_margin: {params['subtitle_bottom_margin']}, ignoring")
+        if 'subtitle_mode' in params and params['subtitle_mode']:
+            sm = str(params['subtitle_mode']).strip().lower()
+            if sm in ('static', 'scroll'):
+                self.subtitle_mode = sm
+            else:
+                print(f"⚠️ [VideoEditNode] Invalid subtitle_mode: {params['subtitle_mode']}, ignoring")
 
         # E1 editor enhancements
         if 'transition_style' in params:
