@@ -714,6 +714,11 @@ def generate_story():
     user_openai_api_key = _norm(request.form.get('user_openai_api_key'))
     user_replicate_api_token = _norm(request.form.get('user_replicate_api_token'))
 
+    # Story creativity level (faithful | balanced | bold); default balanced.
+    story_creativity = _norm(request.form.get('story_creativity')) or 'balanced'
+    if story_creativity not in ('faithful', 'balanced', 'bold'):
+        story_creativity = 'balanced'
+
     try:
         task_id = 'story_video_langgraph_' + datetime.now(UTC).strftime("%Y%m%d%H%M%S")
         task_path = os.path.join(app.config['UPLOAD_FOLDER'], task_id)
@@ -801,6 +806,7 @@ def generate_story():
         if 'global_settings' not in default_cfg:
             default_cfg['global_settings'] = {}
         default_cfg['global_settings']['target_duration'] = target_duration
+        default_cfg['global_settings']['story_creativity'] = story_creativity
 
         # Save workflow config to task directory
         config_path = os.path.join(task_path, 'workflow_config.json')
