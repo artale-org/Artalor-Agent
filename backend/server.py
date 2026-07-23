@@ -202,10 +202,15 @@ def detect_workflow_type(task_id: str) -> str:
         return 'story'
     if 'ad_creation' in task_id:
         return 'ad'
+    if 'narrative_video' in task_id:
+        return 'narrative'
     
     # Fallback: check task directory for clues
     task_path = os.path.join(UPLOAD_FOLDER, task_id)
     if os.path.exists(task_path):
+        # Narrative workflows write a narrative_analysis planner cache.
+        if os.path.exists(os.path.join(task_path, 'narrative_analysis.json')):
+            return 'narrative'
         # Story workflows have story_analysis JSON but no upload folder with images
         if os.path.exists(os.path.join(task_path, 'story_analysis.json')):
             return 'story'
@@ -871,6 +876,183 @@ def generate_story():
         })
 
         return jsonify({'message': 'Story video creation started successfully', 'task_id': task_id, 'status': 'running'})
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/generate-narrative', methods=['POST'])
+def generate_narrative():
+    """
+    Start a narrative (explainer) video workflow.
+
+    Turns a long article / event-analysis script into a narrated explainer
+    video (faithful segment-by-segment TTS + a mix of info-cards, Ken-Burns
+    still images and a little text-to-video).
+
+    Expected form data:
+    - text: Source article / analysis text (required)
+    - language: Narration language (optional, default Chinese)
+    - target_duration: Target video duration in seconds (optional, default 120)
+    - image_model: Image generation model (optional)
+    - video_model: Video generation model (optional)
+    - user_openai_api_key: User-provided OpenAI API key (optional)
+    - user_replicate_api_token: User-provided Replicate API token (optional)
+    """
+    source_text = request.form.get('text') or request.form.get('story')
+    if not source_text or not source_text.strip():
+        return jsonify({'error': 'Source text is required'}), 400
+
+    def _norm(v):
+        if v is None:
+            return None
+        v = v.strip()
+        return v if v else None
+
+    image_model = _norm(request.form.get('image_model'))
+    video_model = _norm(request.form.get('video_model'))
+    language = _norm(request.form.get('language')) or 'Chinese'
+
+    # Narrative explainers are typically longer than ads/stories; allow up to 8 min.
+    target_duration = request.form.get('target_duration', '120')
+    try:
+        target_duration = int(target_duration)
+        if target_duration < 15:
+            target_duration = 15
+        elif target_duration > 480:
+            target_duration = 480
+    except (ValueError, TypeError):
+        target_duration = 120
+
+    user_openai_api_key = _norm(request.form.get('user_openai_api_key'))
+    user_replicate_api_token = _norm(request.form.get('user_replicate_api_token'))
+
+    try:
+        task_id = 'narrative_video_langgraph_' + datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+        task_path = os.path.join(app.config['UPLOAD_FOLDER'], task_id)
+        os.makedirs(task_path, exist_ok=True)
+
+        # Save source text to a file inside the task directory.
+        text_file_path = os.path.join(task_path, 'narrative_input.txt')
+        with open(text_file_path, 'w', encoding='utf-8') as f:
+            f.write(source_text)
+
+        # Build workflow config from the narrative template (+ model overrides).
+        config_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config')
+        template_path = os.path.join(config_dir, 'narrative_workflow_config_template.json')
+        default_cfg = {}
+        if os.path.exists(template_path):
+            with open(template_path, 'r') as f:
+                default_cfg = json.load(f) or {}
+
+        if image_model or video_model:
+            models_config_path = os.path.join(config_dir, 'models_config.json')
+            models_config = {}
+            if os.path.exists(models_config_path):
+                with open(models_config_path, 'r') as f:
+                    models_config = json.load(f) or {}
+
+            def get_model_default_params(model_type, model_name):
+                if 'models' in models_config and model_type in models_config['models']:
+                    base = model_name.split(':')[0] if isinstance(model_name, str) else model_name
+                    for key in [model_name, base]:
+                        if key in models_config['models'][model_type]:
+                            model_def = models_config['models'][model_type][key]
+                            if 'parameters' in model_def:
+                                return {p: d['default'] for p, d in model_def['parameters'].items() if 'default' in d}
+                return {}
+
+            def _base(m):
+                return m.split(':')[0] if isinstance(m, str) and m else m
+
+            def _canonical_with_template_default(selected, template_default):
+                if not selected:
+                    return selected
+                if isinstance(selected, str) and ':' in selected:
+                    return selected
+                if template_default and isinstance(template_default, str) and _base(template_default) == selected:
+                    return template_default
+                return selected
+
+            if image_model:
+                default_cfg.setdefault('image_generation', {})
+                template_default_image = default_cfg.get('image_generation', {}).get('model', '')
+                default_cfg['image_generation']['model'] = _canonical_with_template_default(image_model, template_default_image)
+                params = get_model_default_params('image_generation', _base(image_model))
+                if params:
+                    default_cfg['image_generation']['parameters'] = params
+
+            if video_model:
+                default_cfg.setdefault('video_generation', {})
+                template_default_video = default_cfg.get('video_generation', {}).get('model', '')
+                default_cfg['video_generation']['model'] = _canonical_with_template_default(video_model, template_default_video)
+                params = get_model_default_params('video_generation', _base(video_model))
+                if params:
+                    default_cfg['video_generation']['parameters'] = params
+
+        # Inject target_duration + language into the config.
+        default_cfg.setdefault('global_settings', {})
+        default_cfg['global_settings']['target_duration'] = target_duration
+        default_cfg['global_settings']['language'] = language
+        default_cfg.setdefault('narrative_settings', {})
+        default_cfg['narrative_settings']['language'] = language
+        # Keep TTS language_boost aligned with the selected narration language.
+        default_cfg.setdefault('tts', {}).setdefault('parameters', {})
+        default_cfg['tts']['parameters']['language_boost'] = language
+
+        config_path = os.path.join(task_path, 'workflow_config.json')
+        with open(config_path, 'w') as f:
+            json.dump(default_cfg, f, indent=2, ensure_ascii=False)
+
+        # Persist user API keys for rerun/continue parity.
+        api_keys_config = {}
+        if user_openai_api_key:
+            api_keys_config['openai_api_key'] = user_openai_api_key
+        if user_replicate_api_token:
+            api_keys_config['replicate_api_token'] = user_replicate_api_token
+        if api_keys_config:
+            with open(os.path.join(task_path, '.api_keys.json'), 'w') as f:
+                json.dump(api_keys_config, f)
+
+        workflow_script_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            'workflow_applications', 'narrative',
+            'narrative_workflow_langgraph.py'
+        )
+
+        log_path = os.path.join(task_path, 'logs')
+        os.makedirs(log_path, exist_ok=True)
+        log_file_path = os.path.join(log_path, 'output.log')
+
+        cmd = [
+            sys.executable, workflow_script_path,
+            '--text-file', text_file_path,
+            '--task-path', task_path,
+            '--config', config_path,
+            '--language', language,
+            '--target-duration', str(target_duration),
+        ]
+
+        env = os.environ.copy()
+        if user_openai_api_key:
+            env['OPENAI_API_KEY'] = user_openai_api_key
+        if user_replicate_api_token:
+            env['REPLICATE_API_TOKEN'] = user_replicate_api_token
+
+        # W1: cooperative-stop marker + config max_retries for the subprocess.
+        _narrative_template = os.path.join(config_dir, 'narrative_workflow_config_template.json')
+        _export_reliability_env(env, task_path, config_path, _narrative_template)
+
+        with open(log_file_path, 'w') as log_file:
+            proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, env=env)
+
+        register_workflow(task_id, {
+            'process': proc,
+            'stop_event': threading.Event(),
+            'status': 'running'
+        })
+
+        return jsonify({'message': 'Narrative video creation started successfully', 'task_id': task_id, 'status': 'running'})
     except Exception as e:
         import traceback
         traceback.print_exc()
