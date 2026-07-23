@@ -801,7 +801,23 @@ def build_app(task_path: str = None, compile_graph: bool = True,
     # Node: final_critic (lightweight, deterministic, fail-safe)
     # ------------------------------------------------------------------
     def node_final_critic(state: dict, force_execute=False, create_new_version=False) -> dict:
-        """Whole-video sanity check after edit (duration / has-audio)."""
+        """Whole-video sanity check after edit (deterministic, fail-safe).
+
+        Narrative video length intentionally FOLLOWS the narration text (the whole
+        script is spoken and the visuals hold for the full narration), so the total
+        duration is NOT expected to match the user's global ``target_duration`` —
+        a long article legitimately yields a video far longer than the target.
+        Comparing final duration to ``target_duration`` therefore causes bogus
+        "duration deviates N% from requested" failures that force a full, expensive
+        re-compose (re-render of every Ken Burns segment + re-mux) which produces
+        the exact same length and cannot fix anything. So by default we do NOT feed
+        ``target_duration`` into the final duration check for narrative; the check
+        can be re-enabled via ``critic.duration_check: true`` in the config.
+
+        The genuine sanity guardrails are always kept: video not empty / not
+        implausibly short, decodable frames, first frame not black, and (required)
+        audio track presence.
+        """
         if not _CRITICS_AVAILABLE:
             return {'_final_critic_decision': 'pass'}
         try:
@@ -814,11 +830,31 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                 except Exception:
                     final_path = None
 
-            target_total = state.get('target_duration')
-            try:
-                target_total = float(target_total) if target_total else None
-            except (TypeError, ValueError):
-                target_total = None
+            # Resolve whether the whole-video duration should be checked against the
+            # global target_duration. Default OFF for narrative (length follows the
+            # narration text). Opt in via critic.duration_check in the config or a
+            # per-run state override (_critic_duration_check).
+            duration_check = state.get('_critic_duration_check')
+            if duration_check is None and config_manager is not None:
+                for getter in ('get_workflow_config', 'get_config'):
+                    try:
+                        fn = getattr(config_manager, getter, None)
+                        if callable(fn):
+                            cfg = fn()
+                            if isinstance(cfg, dict):
+                                duration_check = (cfg.get('critic') or {}).get('duration_check')
+                                if duration_check is not None:
+                                    break
+                    except Exception:
+                        continue
+
+            target_total = None
+            if duration_check:
+                target_total = state.get('target_duration')
+                try:
+                    target_total = float(target_total) if target_total else None
+                except (TypeError, ValueError):
+                    target_total = None
 
             decision = evaluate_final_video(
                 final_path, requested_duration=target_total, require_audio=True,
@@ -831,7 +867,12 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                 print(f"🔎 [Final Critic] Re-composing final video (attempt {attempt + 1}/{cap})")
             else:
                 updates['_final_critic_decision'] = 'pass'
-                print("✅ [Final Critic] Final video passed")
+                if decision.reasons and not decision.passed:
+                    print(f"🔎 [Final Critic] Cap reached ({attempt}/{cap}); accepting final video")
+                elif decision.reasons:
+                    print(f"✅ [Final Critic] Final video accepted (advisory: {decision.reasons[0]})")
+                else:
+                    print("✅ [Final Critic] Final video passed")
             return updates
         except Exception as e:
             print(f"⚠️ [Final Critic] Error (fail-safe pass): {e}")
