@@ -688,6 +688,30 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                               '_create_new_version': create_new_version}
         segments = state.get('segments') or []
 
+        # --- Subtitle wiring (self-contained) ---------------------------------
+        # The edit node applies runtime params only from
+        # ``_node_runtime_params['edit']['parameters']``; nothing populated it
+        # before, so the config's ``video_editor.parameters`` (incl.
+        # ``subtitle_enable``) never reached the node and captions never rendered.
+        # Forward the configured editor params here and DEFAULT subtitles to ON
+        # unless the config explicitly disables them (subtitle_enable == false).
+        try:
+            _editor_params = dict(
+                (workflow_config.get('video_editor', {}) or {}).get('parameters', {}) or {}
+            )
+        except Exception:
+            _editor_params = {}
+        if 'subtitle_enable' not in _editor_params:
+            _editor_params['subtitle_enable'] = True  # default ON
+        _runtime = dict(state_with_options.get('_node_runtime_params') or {})
+        _edit_rt = dict(_runtime.get('edit') or {})
+        _edit_params = dict(_edit_rt.get('parameters') or {})
+        # config-provided params first, then any pre-existing runtime overrides win
+        _edit_params = {**_editor_params, **_edit_params}
+        _edit_rt['parameters'] = _edit_params
+        _runtime['edit'] = _edit_rt
+        state_with_options['_node_runtime_params'] = _runtime
+
         # Load per-segment videos (real clips) from state; missing entries are
         # animated from the segment still by the edit node's Ken Burns fallback.
         generated_videos = list(state.get('generated_videos') or [])

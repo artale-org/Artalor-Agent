@@ -239,7 +239,7 @@ class VideoEditNode(ToolNode):
         self.fade_duration = 0.5
         # V3 editor enhancements
         self.transition_duration = 0.4  # crossfade between clips (None -> use fade_duration)
-        self.subtitle_enable = False    # burn narration text as bottom captions
+        self.subtitle_enable = True     # burn narration text as bottom captions (default ON)
         self.subtitle_font = None       # optional explicit TrueType font path
         self.subtitle_font_size = None  # None -> auto-derive from video height
         # E1 editor enhancements (professional-ad features)
@@ -792,7 +792,7 @@ class VideoEditNode(ToolNode):
             'normalize': {'type': 'boolean', 'default': True, 'description': 'Normalize all audio tracks'},
             'fade_duration': {'type': 'float', 'default': 0.5, 'range': [0.0, 5.0], 'description': 'BGM fade in/out duration (seconds)'},
             'transition_duration': {'type': 'float', 'default': 0.4, 'range': [0.0, 2.0], 'description': 'Crossfade duration between clips (seconds); 0 disables transitions'},
-            'subtitle_enable': {'type': 'boolean', 'default': False, 'description': 'Burn narration text as bottom captions'},
+            'subtitle_enable': {'type': 'boolean', 'default': True, 'description': 'Burn narration text as bottom captions (default ON; set false to disable)'},
             'subtitle_font': {'type': 'string', 'default': None, 'description': 'Optional explicit TrueType font path for captions'},
             'subtitle_font_size': {'type': 'integer', 'default': None, 'description': 'Caption font size (auto-derived from video height if unset)'},
             'transition_style': {'type': 'string', 'default': None, 'description': 'Global transition-style override (dissolve/slide/zoom/fadeblack/cut); None -> map per-frame storyboard transition'},

@@ -245,10 +245,25 @@ _SUBTITLE_FONT_CANDIDATES = (
 def _resolve_subtitle_font(preferred: str = None) -> Union[str, None]:
     """Return a usable TrueType font path for subtitles, or ``None`` if none found.
 
-    Tries an explicit ``preferred`` path first, then a list of common system
-    fonts. Returning ``None`` lets the caller skip captions gracefully rather
-    than crash when no font is available.
+    Prefers a **CJK-capable** face (so Chinese narration renders real glyphs
+    instead of "tofu" boxes) by reusing the exact same font resolution the
+    infocard renderer uses (``modules.tools.infocard.resolve_cjk_font`` — it
+    verifies actual CJK glyph coverage and locates the bundled Noto Sans SC at
+    ``~/.fonts``). Falls back to an explicit ``preferred`` path, then a list of
+    common Latin system fonts. Returning ``None`` lets the caller skip captions
+    gracefully rather than crash when no font is available.
     """
+    # 1) CJK-capable font (Noto Sans SC etc.) so Chinese subtitles render.
+    #    Best-effort: any import/resolve failure just falls through to Latin.
+    try:
+        from modules.tools.infocard import resolve_cjk_font
+
+        cjk = resolve_cjk_font(preferred)
+        if cjk and os.path.exists(cjk):
+            return cjk
+    except Exception:
+        pass
+
     candidates = ([preferred] if preferred else []) + list(_SUBTITLE_FONT_CANDIDATES)
     for path in candidates:
         try:
