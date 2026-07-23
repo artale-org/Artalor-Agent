@@ -617,6 +617,12 @@ textarea::placeholder {
     border: 1px solid rgba(236, 72, 153, 0.3);
 }
 
+.project-type-badge.type-narrative {
+    background: rgba(16, 185, 129, 0.25);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
 .project-thumbnail {
     position: relative;
 }

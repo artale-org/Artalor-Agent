@@ -1154,12 +1154,13 @@ def list_projects():
         for item in os.listdir(app.config['UPLOAD_FOLDER']):
             item_path = os.path.join(app.config['UPLOAD_FOLDER'], item)
             
-            # Only include directories that look like project folders (ad or story)
+            # Only include directories that look like project folders (ad / story / narrative)
             is_ad = os.path.isdir(item_path) and item.startswith('ad_creation')
             is_story = os.path.isdir(item_path) and item.startswith('story_video')
+            is_narrative = os.path.isdir(item_path) and item.startswith('narrative_video')
             
-            if is_ad or is_story:
-                wf_type = 'story' if is_story else 'ad'
+            if is_ad or is_story or is_narrative:
+                wf_type = 'narrative' if is_narrative else ('story' if is_story else 'ad')
                 project_info = {
                     'id': item,
                     'name': item,
@@ -1193,7 +1194,28 @@ def list_projects():
                 project_info['asset_count'] = asset_count
                 
                 # Try to get project description
-                if is_ad:
+                if is_narrative:
+                    try:
+                        na = os.path.join(item_path, 'narrative_analysis_v1.json')
+                        if not os.path.exists(na):
+                            na = os.path.join(item_path, 'narrative_analysis.json')
+                        if os.path.exists(na):
+                            with open(na, 'r', encoding='utf-8') as f:
+                                nd = json.loads(f.read())
+                            desc = (nd.get('title') or nd.get('summary') or '').strip()
+                            if desc:
+                                project_info['description'] = desc[:100] + ('...' if len(desc) > 100 else '')
+                        if 'description' not in project_info:
+                            src = os.path.join(item_path, 'narrative_input.txt')
+                            if os.path.exists(src):
+                                with open(src, 'r', encoding='utf-8') as f:
+                                    t = f.read().strip()
+                                project_info['description'] = t[:100] + ('...' if len(t) > 100 else '')
+                    except Exception:
+                        pass
+                    if 'description' not in project_info:
+                        project_info['description'] = 'Narrative video project'
+                elif is_ad:
                     # Ad workflow: get description from script_writing JSON
                     script_file = os.path.join(item_path, 'script_writing_v1.json')
                     if not os.path.exists(script_file):

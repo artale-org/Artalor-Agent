@@ -355,10 +355,12 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         showcaseGrid.innerHTML = projects.map(project => {
-            const isStory = project.workflow_type === 'story';
-            const typeIcon = isStory ? 'fa-book-open' : 'fa-bullhorn';
-            const typeLabel = isStory ? 'Story' : 'Ad';
-            const typeClass = isStory ? 'type-story' : 'type-ad';
+            const wf = project.workflow_type;
+            const isStory = wf === 'story';
+            const isNarrative = wf === 'narrative';
+            const typeIcon = isNarrative ? 'fa-microphone-lines' : (isStory ? 'fa-book-open' : 'fa-bullhorn');
+            const typeLabel = isNarrative ? 'Narrative' : (isStory ? 'Story' : 'Ad');
+            const typeClass = isNarrative ? 'type-narrative' : (isStory ? 'type-story' : 'type-ad');
             return `
             <div class="project-card showcase-card" onclick="openProject('${escapeHtml(project.id)}', true)">
                 ${project.final_video ? `
@@ -434,10 +436,12 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         projectsGrid.innerHTML = projects.map(project => {
-            const isStory = project.workflow_type === 'story';
-            const typeIcon = isStory ? 'fa-book-open' : 'fa-bullhorn';
-            const typeLabel = isStory ? 'Story' : 'Ad';
-            const typeClass = isStory ? 'type-story' : 'type-ad';
+            const wf = project.workflow_type;
+            const isStory = wf === 'story';
+            const isNarrative = wf === 'narrative';
+            const typeIcon = isNarrative ? 'fa-microphone-lines' : (isStory ? 'fa-book-open' : 'fa-bullhorn');
+            const typeLabel = isNarrative ? 'Narrative' : (isStory ? 'Story' : 'Ad');
+            const typeClass = isNarrative ? 'type-narrative' : (isStory ? 'type-story' : 'type-ad');
             return `
             <div class="project-card" onclick="openProject('${escapeHtml(project.id)}')">
                 ${project.thumbnail ? `
