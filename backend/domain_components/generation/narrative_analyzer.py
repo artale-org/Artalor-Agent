@@ -522,10 +522,25 @@ class NarrativeAnalyzer:
     def _clean_source_for_reading(text: str) -> str:
         """Lightly clean OCR/formatting noise from source text for narration.
 
-        Removes stray internal spaces around CJK, collapses whitespace, and drops
-        pure separator lines — WITHOUT dropping content words.
+        Strips C0/C1 control characters (INCLUDING NUL \\x00) that would otherwise
+        flow into narration and cause TTS to mispronounce/insert silence and burn
+        tofu/empty boxes into subtitles + info-cards. Newline (\\n) and tab (\\t)
+        are preserved. Also removes stray internal spaces around CJK, collapses
+        whitespace, and drops pure separator lines — WITHOUT dropping content words.
+
+        Note: runs of NUL that were originally digits (e.g. a corrupted year
+        "2026") cannot be recovered; they are removed cleanly rather than emitting
+        tofu. Removing is strictly better than rendering broken glyphs.
         """
         import re
+        text = str(text or "")
+        # Strip C0 controls (\x00-\x08, \x0b, \x0c, \x0e-\x1f), DEL (\x7f) and the
+        # C1 range (\x80-\x9f), while PRESERVING tab (\x09) and newline (\x0a).
+        text = re.sub(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]",
+            "",
+            text,
+        )
         lines = []
         for ln in text.splitlines():
             s = ln.strip()
