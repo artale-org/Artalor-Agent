@@ -30,12 +30,14 @@ document.addEventListener('DOMContentLoaded', function() {
 
     const adForm = document.getElementById('ad-form');
     const storyForm = document.getElementById('story-form');
+    const narrativeForm = document.getElementById('narrative-form');
     const productImage = document.getElementById('product_image');
     const fileNameSpan = document.getElementById('file-name');
     const statusDiv = document.getElementById('status');
     const resultDiv = document.getElementById('result');
     const generateBtn = document.getElementById('generate-btn');
     const generateStoryBtn = document.getElementById('generate-story-btn');
+    const generateNarrativeBtn = document.getElementById('generate-narrative-btn');
     const projectsSection = document.getElementById('projects-section');
     const projectsGrid = document.getElementById('projects-grid');
     const showcaseSection = document.getElementById('showcase-section');
@@ -53,6 +55,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const wf = tab.dataset.workflow;
             adForm.style.display = wf === 'ad' ? '' : 'none';
             if (storyForm) storyForm.style.display = wf === 'story' ? '' : 'none';
+            if (narrativeForm) narrativeForm.style.display = wf === 'narrative' ? '' : 'none';
             // Clear status
             statusDiv.textContent = '';
             resultDiv.innerHTML = '';
@@ -88,6 +91,26 @@ document.addEventListener('DOMContentLoaded', function() {
                 // Append character image name to the file-name span
                 const existing = storyFileNameSpan.textContent;
                 storyFileNameSpan.textContent = existing ? `${existing}, ${name}` : name;
+            }
+        });
+    }
+
+    // Narrative text file upload handler (optional convenience — loads file into textarea)
+    const narrativeFileUpload = document.getElementById('narrative-file-upload');
+    const narrativeFileNameSpan = document.getElementById('narrative-file-name');
+    if (narrativeFileUpload) {
+        narrativeFileUpload.addEventListener('change', function() {
+            if (narrativeFileUpload.files.length > 0) {
+                const file = narrativeFileUpload.files[0];
+                if (narrativeFileNameSpan) narrativeFileNameSpan.textContent = file.name;
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    const ta = document.getElementById('narrative-text');
+                    if (ta) ta.value = e.target.result;
+                };
+                reader.readAsText(file);
+            } else if (narrativeFileNameSpan) {
+                narrativeFileNameSpan.textContent = '';
             }
         });
     }
@@ -535,6 +558,86 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
+    // Narrative form submission
+    if (narrativeForm) {
+        narrativeForm.addEventListener('submit', async function(event) {
+            event.preventDefault();
+
+            const narrativeText = document.getElementById('narrative-text').value.trim();
+            if (!narrativeText) {
+                statusDiv.textContent = '';
+                resultDiv.innerHTML = `<p style="color: #f59e0b;">Please paste an article or script to generate your narrated video</p>`;
+                return;
+            }
+
+            // Check API keys (same gate as the other tabs)
+            if (window.apiKeysManager) {
+                const apiKeys = window.apiKeysManager.getKeys();
+                const hasOpenAI = apiKeys.openai_api_key && apiKeys.openai_api_key.trim() !== '';
+                const hasReplicate = apiKeys.replicate_api_token && apiKeys.replicate_api_token.trim() !== '';
+
+                if (!hasOpenAI || !hasReplicate) {
+                    statusDiv.textContent = '';
+                    resultDiv.innerHTML = `<p style="color: #f59e0b;">\u26a0\ufe0f Please provide your API keys (there will be no additional charge beyond original API costs)</p>`;
+                    setTimeout(() => { window.apiKeysManager.showModal(); }, 100);
+                    return;
+                }
+            }
+
+            const formData = new FormData();
+            formData.append('text', narrativeText);
+
+            // Narration language (defaults to Chinese)
+            const narrativeLanguage = document.getElementById('narrative-language');
+            formData.append('language', (narrativeLanguage && narrativeLanguage.value) ? narrativeLanguage.value : 'Chinese');
+
+            // Target duration (may be "auto" — follow text)
+            const narrativeTargetDuration = document.getElementById('narrative-target-duration');
+            if (narrativeTargetDuration && narrativeTargetDuration.value) formData.append('target_duration', narrativeTargetDuration.value);
+
+            // Selected models (image + video)
+            const narrativeImageModel = document.getElementById('narrative-image-model');
+            const narrativeVideoModel = document.getElementById('narrative-video-model');
+            if (narrativeImageModel && narrativeImageModel.value) formData.append('image_model', narrativeImageModel.value);
+            if (narrativeVideoModel && narrativeVideoModel.value) formData.append('video_model', narrativeVideoModel.value);
+
+            // User API keys
+            if (window.apiKeysManager) {
+                const apiKeys = window.apiKeysManager.getKeys();
+                if (apiKeys.openai_api_key) formData.append('user_openai_api_key', apiKeys.openai_api_key);
+                if (apiKeys.replicate_api_token) formData.append('user_replicate_api_token', apiKeys.replicate_api_token);
+            }
+
+            generateNarrativeBtn.disabled = true;
+            statusDiv.textContent = 'Starting narrative video generation...';
+
+            try {
+                const response = await fetch('/generate-narrative', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.error || 'Something went wrong');
+                }
+
+                const result = await response.json();
+                if (result.task_id) {
+                    window.location.href = `results.html?task_id=${result.task_id}`;
+                } else {
+                    throw new Error('Failed to start narrative generation task.');
+                }
+
+            } catch (error) {
+                statusDiv.textContent = 'An error occurred.';
+                resultDiv.innerHTML = `<p style="color: red;">${escapeHtml(error.message)}</p>`;
+            } finally {
+                generateNarrativeBtn.disabled = false;
+            }
+        });
+    }
+
     async function loadModelsConfig() {
         try {
             const response = await fetch('/api/models-config');
@@ -549,6 +652,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 const storyDefaults = data.story_defaults || data.defaults;
                 populateModelDropdown('story-image-model', data.available.image_generation, storyDefaults.image_generation || data.defaults.image_generation);
                 populateModelDropdown('story-video-model', data.available.video_generation, storyDefaults.video_generation || data.defaults.video_generation);
+
+                // Also populate narrative form dropdowns (image + video only)
+                const narrativeDefaults = data.narrative_defaults || data.story_defaults || data.defaults;
+                populateModelDropdown('narrative-image-model', data.available.image_generation, narrativeDefaults.image_generation || data.defaults.image_generation);
+                populateModelDropdown('narrative-video-model', data.available.video_generation, narrativeDefaults.video_generation || data.defaults.video_generation);
 
                 // After populating, strictly validate that provided defaults actually exist in the dropdowns.
                 // If not, block Generate and surface a clear error (no silent fallback to "first option").
@@ -579,7 +687,7 @@ document.addEventListener('DOMContentLoaded', function() {
         } catch (error) {
             console.error('Error loading models config:', error);
             // Set fallback "Loading failed" message
-            ['image-model', 'video-model', 'audio-model', 'story-image-model', 'story-video-model'].forEach(id => {
+            ['image-model', 'video-model', 'audio-model', 'story-image-model', 'story-video-model', 'narrative-image-model', 'narrative-video-model'].forEach(id => {
                 const select = document.getElementById(id);
                 if (select) {
                     select.innerHTML = '<option value="">Loading failed</option>';

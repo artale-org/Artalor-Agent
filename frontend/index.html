@@ -58,6 +58,9 @@ See LICENSE.md for full terms.
             <button type="button" class="workflow-tab" data-workflow="story" role="tab" aria-selected="false">
                 <i class="fas fa-book-open"></i> Story Video
             </button>
+            <button type="button" class="workflow-tab" data-workflow="narrative" role="tab" aria-selected="false">
+                <i class="fas fa-microphone-lines"></i> Narrative Video
+            </button>
         </div>
 
         <!-- Ad Creation Form -->
@@ -189,6 +192,79 @@ See LICENSE.md for full terms.
                         Video Model
                     </label>
                     <select id="story-video-model" name="video_model" class="model-dropdown">
+                        <option value="">Loading...</option>
+                    </select>
+                </div>
+            </div>
+        </form>
+
+        <!-- Narrative Video Form (hidden by default) -->
+        <form id="narrative-form" style="display: none;">
+            <div class="input-area">
+                <label for="narrative-text" class="sr-only">粘贴讲稿 / 事件分析原文 (Paste your article or script)</label>
+                <textarea id="narrative-text" name="text" placeholder="粘贴讲稿 / 事件分析原文 (Paste your article or script)..." aria-describedby="narrative-hint" required></textarea>
+                <div id="narrative-hint" class="input-hint">Artalor will narrate a video that closely follows your source text, in the language you choose below.</div>
+                <div class="input-actions">
+                    <div class="icons">
+                        <label for="narrative-file-upload" class="icon-label" data-tooltip="Upload text file (optional)">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                        </label>
+                        <input type="file" id="narrative-file-upload" accept=".txt,.md" hidden>
+                        <span id="narrative-file-name"></span>
+                    </div>
+                    <button type="submit" id="generate-narrative-btn" aria-label="Generate narrative video">Generate</button>
+                </div>
+            </div>
+
+            <!-- Model Selection Section (Narrative) -->
+            <div class="models-section">
+                <div class="model-selector">
+                    <label for="narrative-language">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                        Narration Language
+                    </label>
+                    <select id="narrative-language" name="language" class="model-dropdown" aria-describedby="narrative-language-hint">
+                        <option value="Chinese" selected>中文 (Chinese)</option>
+                        <option value="English">English</option>
+                        <option value="Japanese">日本語 (Japanese)</option>
+                        <option value="Spanish">Español (Spanish)</option>
+                        <option value="French">Français (French)</option>
+                        <option value="German">Deutsch (German)</option>
+                        <option value="Korean">한국어 (Korean)</option>
+                    </select>
+                    <div id="narrative-language-hint" class="input-hint" style="margin-top: 6px;">The narration will be spoken in this language, closely following your source text.</div>
+                </div>
+
+                <div class="model-selector">
+                    <label for="narrative-target-duration">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        Target Duration
+                    </label>
+                    <select id="narrative-target-duration" name="target_duration" class="model-dropdown">
+                        <option value="auto" selected>Auto (follow text)</option>
+                        <option value="60">Short (~60s)</option>
+                        <option value="120">Medium (60-120s)</option>
+                        <option value="180">Long (120-180s)</option>
+                        <option value="300">Extended (up to 5 min)</option>
+                    </select>
+                </div>
+
+                <div class="model-selector">
+                    <label for="narrative-image-model">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                        Image Model
+                    </label>
+                    <select id="narrative-image-model" name="image_model" class="model-dropdown">
+                        <option value="">Loading...</option>
+                    </select>
+                </div>
+
+                <div class="model-selector">
+                    <label for="narrative-video-model">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                        Video Model
+                    </label>
+                    <select id="narrative-video-model" name="video_model" class="model-dropdown">
                         <option value="">Loading...</option>
                     </select>
                 </div>

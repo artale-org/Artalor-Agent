@@ -3411,3 +3411,17 @@ html.reduced-motion #particles-js { display: none !important; }
     .tl-track { min-height: 104px; }
     .tl-tile { min-width: 110px; }
 }
+
+/* Visually-hidden utility: keeps labels available to screen readers while
+   preserving the placeholder-only visual style used by the input textareas. */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
