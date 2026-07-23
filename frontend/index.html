@@ -221,7 +221,7 @@ See LICENSE.md for full terms.
                 <div class="model-selector">
                     <label for="narrative-language">
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                        Narration Language
+                        Language
                     </label>
                     <select id="narrative-language" name="language" class="model-dropdown" aria-describedby="narrative-language-hint">
                         <option value="Chinese" selected>中文 (Chinese)</option>
@@ -265,6 +265,16 @@ See LICENSE.md for full terms.
                         Video Model
                     </label>
                     <select id="narrative-video-model" name="video_model" class="model-dropdown">
+                        <option value="">Loading...</option>
+                    </select>
+                </div>
+
+                <div class="model-selector">
+                    <label for="narrative-audio-model">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                        Audio Model
+                    </label>
+                    <select id="narrative-audio-model" name="audio_model" class="model-dropdown">
                         <option value="">Loading...</option>
                     </select>
                 </div>

@@ -599,11 +599,13 @@ document.addEventListener('DOMContentLoaded', function() {
             const narrativeTargetDuration = document.getElementById('narrative-target-duration');
             if (narrativeTargetDuration && narrativeTargetDuration.value) formData.append('target_duration', narrativeTargetDuration.value);
 
-            // Selected models (image + video)
+            // Selected models (image + video + audio/tts)
             const narrativeImageModel = document.getElementById('narrative-image-model');
             const narrativeVideoModel = document.getElementById('narrative-video-model');
+            const narrativeAudioModel = document.getElementById('narrative-audio-model');
             if (narrativeImageModel && narrativeImageModel.value) formData.append('image_model', narrativeImageModel.value);
             if (narrativeVideoModel && narrativeVideoModel.value) formData.append('video_model', narrativeVideoModel.value);
+            if (narrativeAudioModel && narrativeAudioModel.value) formData.append('audio_model', narrativeAudioModel.value);
 
             // User API keys
             if (window.apiKeysManager) {
@@ -657,10 +659,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 populateModelDropdown('story-image-model', data.available.image_generation, storyDefaults.image_generation || data.defaults.image_generation);
                 populateModelDropdown('story-video-model', data.available.video_generation, storyDefaults.video_generation || data.defaults.video_generation);
 
-                // Also populate narrative form dropdowns (image + video only)
+                // Also populate narrative form dropdowns (image + video + audio/tts)
                 const narrativeDefaults = data.narrative_defaults || data.story_defaults || data.defaults;
                 populateModelDropdown('narrative-image-model', data.available.image_generation, narrativeDefaults.image_generation || data.defaults.image_generation);
                 populateModelDropdown('narrative-video-model', data.available.video_generation, narrativeDefaults.video_generation || data.defaults.video_generation);
+                populateModelDropdown('narrative-audio-model', data.available.tts, narrativeDefaults.tts || data.defaults.tts);
 
                 // After populating, strictly validate that provided defaults actually exist in the dropdowns.
                 // If not, block Generate and surface a clear error (no silent fallback to "first option").
@@ -691,7 +694,7 @@ document.addEventListener('DOMContentLoaded', function() {
         } catch (error) {
             console.error('Error loading models config:', error);
             // Set fallback "Loading failed" message
-            ['image-model', 'video-model', 'audio-model', 'story-image-model', 'story-video-model', 'narrative-image-model', 'narrative-video-model'].forEach(id => {
+            ['image-model', 'video-model', 'audio-model', 'story-image-model', 'story-video-model', 'narrative-image-model', 'narrative-video-model', 'narrative-audio-model'].forEach(id => {
                 const select = document.getElementById(id);
                 if (select) {
                     select.innerHTML = '<option value="">Loading failed</option>';
