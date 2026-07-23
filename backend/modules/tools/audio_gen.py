@@ -408,6 +408,38 @@ def map_transition_style(transition_text: str, default: str = "dissolve") -> str
     return default
 
 
+def _blurred_cover_background(image_path: str, TW: int, TH: int, *, blur_radius: int = 40,
+                              zoom_fill: float = 1.08):
+    """Build a blurred, cover-fit fill of ``image_path`` sized to ``(TW, TH)``.
+
+    Returns a ``numpy.ndarray`` (H, W, 3) RGB frame suitable for
+    ``moviepy.ImageClip(...)`` — a heavily-blurred, slightly over-scaled copy of
+    the source image cropped to exactly fill the 16:9 canvas. This is the classic
+    "blurred background" used behind a fully-visible (contain-fit) foreground so
+    the frame is filled with pleasant colour instead of black bars.
+
+    Raises on failure so the caller can decide on a fallback (black background).
+    """
+    from PIL import Image, ImageFilter
+    import numpy as _np
+
+    img = Image.open(image_path).convert("RGB")
+    iw, ih = img.size
+    # Cover-fit scale (fill the canvas), plus a little extra so blur edges don't
+    # reveal transparent/void borders after the Gaussian bleed.
+    scale = max(TW / iw, TH / ih) * max(1.0, float(zoom_fill))
+    bw, bh = max(1, int(iw * scale)), max(1, int(ih * scale))
+    resized = img.resize((bw, bh), Image.LANCZOS)
+    # Center-crop to exact canvas dims.
+    left = max(0, (bw - TW) // 2)
+    top = max(0, (bh - TH) // 2)
+    cropped = resized.crop((left, top, left + TW, top + TH))
+    if cropped.size != (TW, TH):
+        cropped = cropped.resize((TW, TH), Image.LANCZOS)
+    blurred = cropped.filter(ImageFilter.GaussianBlur(radius=max(1, int(blur_radius))))
+    return _np.asarray(blurred)
+
+
 def ken_burns_clip(
     image_path: str,
     duration: float,
@@ -420,11 +452,24 @@ def ken_burns_clip(
 ):
     """Synthesize a slow pan/zoom ("Ken Burns") video clip from a still image.
 
-    Fills a fixed ``target_size`` canvas with the (aspect-preserving, slightly
-    over-scaled) image and animates a time-varying zoom + pan so a static frame
-    gains cinematic motion. Built with moviepy 2.x: ``ImageClip.resized(...)`` for
-    the cover fit, ``with_effects([Resize(size_fn)])`` for the time-varying zoom,
-    ``with_position(pos_fn)`` for the pan, composited onto a fixed-size canvas.
+    Default fit is **contain** (``ARTALOR_KENBURNS_FIT=contain``): the ENTIRE
+    source image is always visible — scaled aspect-preserving with ``min()`` so it
+    fits inside the ``target_size`` canvas, then composited over a BLURRED,
+    cover-fit copy of the *same* image (the classic "blurred background" look) so
+    the 16:9 frame is completely filled with no ugly black bars. The sharp
+    foreground stays fully in-frame for the whole clip; cinematic motion comes from
+    a gentle Ken Burns zoom/pan on the *blurred background*, plus an optional tiny
+    (<=2%) breathing zoom on the foreground that can never crop it. This makes
+    mixed aspect ratios (e.g. 1024x1024 gpt-image-2 squares mixed with 1280x720
+    cards) all render fully and fill the frame.
+
+    Set ``ARTALOR_KENBURNS_FIT=cover`` to restore the previous behaviour: cover-fit
+    the image (scale with ``max()`` + headroom) and animate a zoom/pan that crops
+    the overflow.
+
+    Built with moviepy 2.x: ``ImageClip.resized(...)``, ``with_effects([Resize(
+    size_fn)])`` for time-varying zoom, ``with_position(pos_fn)`` for the pan, all
+    composited onto a fixed-size ``CompositeVideoClip(size=(TW, TH))``.
 
     This is primarily a **fallback**: when a segment's rendered ``video_v1.mp4`` is
     missing/failed but its first/last frame image exists, the node can synthesize
@@ -489,8 +534,14 @@ def ken_burns_clip(
     if direction not in ("in", "out"):
         direction = "in" if (int(seed) % 2 == 0) else "out"
 
-    try:
-        # Cover-fit with headroom so the pan never exposes canvas edges.
+    # Fit mode: "contain" (default) keeps the FULL image visible over a blurred
+    # background; "cover" restores the legacy crop-to-fill behaviour.
+    fit_mode = (os.environ.get("ARTALOR_KENBURNS_FIT", "contain") or "contain").strip().lower()
+    if fit_mode not in ("contain", "cover"):
+        fit_mode = "contain"
+
+    def _build_cover():
+        # Legacy cover-fit with headroom so the pan never exposes canvas edges.
         headroom = 1.0 + zoom + 0.05
         scale = max(TW / iw, TH / ih) * headroom
         bw, bh = int(iw * scale), int(ih * scale)
@@ -506,8 +557,6 @@ def ken_burns_clip(
             f = z0 + (z1 - z0) * p
             return (max(2, int(bw * f)), max(2, int(bh * f)))
 
-        # Pan: gently drift horizontally (biased by seed) while keeping vertical
-        # roughly centered so the subject stays on-frame.
         pan_bias = 0.15 if (int(seed) % 2 == 0) else -0.15
 
         def pos_fn(t: float):
@@ -519,11 +568,105 @@ def ken_burns_clip(
             return (x, y)
 
         moving = base.with_effects([Resize(size_fn)]).with_position(pos_fn)
-        clip = CompositeVideoClip([moving], size=(TW, TH)).with_duration(dur).with_fps(fps)
-        print(f"🎥 [KenBurns] Synthesized {dur:.2f}s pan/zoom ({direction}) from {os.path.basename(image_path)}")
-        return clip
+        return CompositeVideoClip([moving], size=(TW, TH)).with_duration(dur).with_fps(fps)
+
+    def _build_contain():
+        # --- Blurred, cover-fit background (same image), gently animated -------
+        bg_frame = _blurred_cover_background(image_path, TW, TH)
+        import numpy as _np
+        bgh, bgw = int(bg_frame.shape[0]), int(bg_frame.shape[1])
+        # Over-scale the background so its Ken Burns zoom/pan never exposes edges.
+        bg_zoom = min(zoom, 0.10)
+        bg_head = 1.0 + bg_zoom + 0.02
+        bbw, bbh = max(2, int(bgw * bg_head)), max(2, int(bgh * bg_head))
+        bg_base = ImageClip(bg_frame).resized((bbw, bbh)).with_duration(dur)
+
+        if direction == "in":
+            bz0, bz1 = 1.0, 1.0 + bg_zoom
+        else:
+            bz0, bz1 = 1.0 + bg_zoom, 1.0
+
+        def bg_size_fn(t: float):
+            p = min(1.0, max(0.0, t / dur))
+            f = bz0 + (bz1 - bz0) * p
+            return (max(2, int(bbw * f)), max(2, int(bbh * f)))
+
+        pan_bias = 0.15 if (int(seed) % 2 == 0) else -0.15
+
+        def bg_pos_fn(t: float):
+            p = min(1.0, max(0.0, t / dur))
+            f = bz0 + (bz1 - bz0) * p
+            cw, ch = bbw * f, bbh * f
+            x = -(cw - TW) * (0.5 + pan_bias * (p - 0.5))
+            y = -(ch - TH) * 0.5
+            return (x, y)
+
+        bg = bg_base.with_effects([Resize(bg_size_fn)]).with_position(bg_pos_fn)
+
+        # --- Sharp, FULLY-VISIBLE contain-fit foreground ----------------------
+        fit_scale = min(TW / iw, TH / ih)
+        fw, fh = max(2, int(iw * fit_scale)), max(2, int(ih * fit_scale))
+        fg_base = ImageClip(image_path).resized((fw, fh)).with_duration(dur)
+
+        # Optional tiny "breathing" zoom that can NEVER crop the foreground:
+        # it scales the whole image up and keeps it centered. To guarantee the
+        # foreground stays fully in-frame we (a) only breathe when there is spare
+        # room on BOTH axes, and (b) cap the zoom by the smallest available margin
+        # so even the fully-zoomed frame fits inside the canvas.
+        margin_x = (TW - fw) / float(fw) if fw > 0 else 0.0
+        margin_y = (TH - fh) / float(fh) if fh > 0 else 0.0
+        safe_margin = max(0.0, min(margin_x, margin_y))
+        fg_zoom = min(0.02, safe_margin) if safe_margin > 0.0 else 0.0
+
+        if fg_zoom > 0.0:
+            if direction == "in":
+                fz0, fz1 = 1.0, 1.0 + fg_zoom
+            else:
+                fz0, fz1 = 1.0 + fg_zoom, 1.0
+
+            def fg_size_fn(t: float):
+                p = min(1.0, max(0.0, t / dur))
+                f = fz0 + (fz1 - fz0) * p
+                return (max(2, int(fw * f)), max(2, int(fh * f)))
+
+            def fg_pos_fn(t: float):
+                p = min(1.0, max(0.0, t / dur))
+                f = fz0 + (fz1 - fz0) * p
+                cw, ch = fw * f, fh * f
+                return ((TW - cw) / 2.0, (TH - ch) / 2.0)
+
+            fg = fg_base.with_effects([Resize(fg_size_fn)]).with_position(fg_pos_fn)
+        else:
+            fg = fg_base.with_position("center")
+
+        return CompositeVideoClip([bg, fg], size=(TW, TH)).with_duration(dur).with_fps(fps)
+
+    try:
+        if fit_mode == "cover":
+            clip = _build_cover()
+            print(f"🎥 [KenBurns] Synthesized {dur:.2f}s cover pan/zoom ({direction}) "
+                  f"from {os.path.basename(image_path)}")
+            return clip
+        # Default: contain-fit foreground over blurred background.
+        try:
+            clip = _build_contain()
+            print(f"🎥 [KenBurns] Synthesized {dur:.2f}s contain+blurred-bg ({direction}) "
+                  f"from {os.path.basename(image_path)}")
+            return clip
+        except Exception as e_contain:
+            # Blurred bg needs PIL; if that (or anything) fails, drop to a static
+            # contain-fit image over a solid background — still no cropping.
+            print(f"⚠️ [KenBurns] Contain+blur build failed ({e_contain}); "
+                  f"falling back to static contain-fit over solid bg")
+            from moviepy import ColorClip
+            fit_scale = min(TW / iw, TH / ih)
+            fw, fh = max(2, int(iw * fit_scale)), max(2, int(ih * fit_scale))
+            bg = ColorClip(size=(TW, TH), color=(16, 16, 16)).with_duration(dur)
+            fg = ImageClip(image_path).resized((fw, fh)).with_duration(dur).with_position("center")
+            return (CompositeVideoClip([bg, fg], size=(TW, TH))
+                    .with_duration(dur).with_fps(fps))
     except Exception as e:
-        print(f"⚠️ [KenBurns] Animated build failed ({e}); falling back to static image clip")
+        print(f"⚠️ [KenBurns] Build failed ({e}); falling back to static image clip")
         try:
             still = ImageClip(image_path).resized((TW, TH)).with_duration(dur).with_fps(fps)
             return still
