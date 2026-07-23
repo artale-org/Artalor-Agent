@@ -2,7 +2,7 @@
   "description": "Narrative (explainer) video workflow configuration template - optional at runtime",
   "version": "1.0",
   "image_generation": {
-    "model": "openai/gpt-image-2",
+    "model": "google/nano-banana-pro",
     "parameters": {
       "aspect_ratio": "16:9",
       "output_format": "png"

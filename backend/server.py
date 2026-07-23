@@ -1000,15 +1000,41 @@ def generate_narrative():
                 the template's explicit choices (e.g. aspect_ratio/output_format).
 
                 For keys the template DOES set, keep the template value only when
-                it is valid for the selected model; otherwise fall back to the
-                model default so we never emit an option the model rejects.
+                it is valid for the selected model; otherwise fall back to a
+                model-supported value so we never emit an option the model rejects.
+
+                Special-case aspect_ratio: the narrative explainer layout REQUIRES
+                a landscape canvas. If the template asks for a landscape ratio the
+                selected model does not support, pick the model's closest supported
+                landscape ratio (e.g. gpt-image-2 -> '3:2') instead of silently
+                reverting to a square/portrait model default (which would break the
+                16:9 explainer layout).
                 """
+                # Ordered landscape ratios (widest->squarest) used to pick the
+                # closest supported landscape fallback for aspect_ratio.
+                _LANDSCAPE_PREF = ['16:9', '3:2', '4:3', '5:4', '21:9']
+
+                def _is_landscape(ratio):
+                    try:
+                        w, h = ratio.split(':')
+                        return float(w) > float(h)
+                    except Exception:
+                        return False
+
                 defaults = get_model_default_params(model_type, model_name)
                 merged = dict(defaults)
                 for k, v in (template_params or {}).items():
                     opts = get_model_param_options(model_type, model_name, k)
                     if opts is not None and v not in opts:
-                        # Template value invalid for this model: keep model default.
+                        if k == 'aspect_ratio' and _is_landscape(v):
+                            # Prefer the closest supported landscape ratio; only
+                            # fall back to the model default if none exists.
+                            chosen = next((o for o in _LANDSCAPE_PREF if o in opts), None)
+                            if chosen is None:
+                                chosen = next((o for o in opts if _is_landscape(o)), None)
+                            if chosen is not None:
+                                merged[k] = chosen
+                        # else: unsupported non-landscape value -> keep model default
                         continue
                     merged[k] = v
                 return merged
@@ -1060,7 +1086,14 @@ def generate_narrative():
 
         # Inject target_duration + language into the config.
         default_cfg.setdefault('global_settings', {})
-        default_cfg['global_settings']['target_duration'] = target_duration
+        if target_duration is None:
+            # Follow-text mode: do NOT force a numeric target into the config
+            # (the template ships a placeholder 120; drop it so the narrative
+            # length is driven purely by the narration text). The final critic's
+            # duration_check is off by default, so an absent target is inert.
+            default_cfg['global_settings']['target_duration'] = None
+        else:
+            default_cfg['global_settings']['target_duration'] = target_duration
         default_cfg['global_settings']['language'] = language
         default_cfg.setdefault('narrative_settings', {})
         default_cfg['narrative_settings']['language'] = language
@@ -1098,8 +1131,12 @@ def generate_narrative():
             '--task-path', task_path,
             '--config', config_path,
             '--language', language,
-            '--target-duration', str(target_duration),
         ]
+        # Only pass --target-duration for an explicit numeric target. In
+        # follow-text ('auto') mode we omit the flag so the narrative workflow's
+        # length is driven by the narration text rather than a forced value.
+        if target_duration is not None:
+            cmd += ['--target-duration', str(target_duration)]
 
         env = os.environ.copy()
         env['PYTHONUNBUFFERED'] = '1'
@@ -3159,6 +3196,19 @@ _STORY_STAGES = [
     ('video_editing', 'Final Edit'),
 ]
 
+# Narrative (explainer) pipeline. Markers mirror the [bracketed] tags the
+# narrative workflow prints:
+#   [narrative_analysis] -> [visual_generation] / [Image Generation]
+#   -> [segmented_tts] -> [video_editing] -> [Final Critic]
+_NARRATIVE_STAGES = [
+    ('narrative_analysis', 'Narrative Analysis'),
+    ('visual_generation', 'Visual Generation'),
+    ('image_generation', 'Image Generation'),
+    ('segmented_tts', 'Voiceover (TTS)'),
+    ('video_editing', 'Final Edit'),
+    ('final_critic', 'Final Check'),
+]
+
 # Aliases: node-class markers that appear in module logs (e.g. "[VoiceoverNode]")
 # mapped onto the canonical stage marker so log-tail detection is robust.
 _STAGE_ALIASES = {
@@ -3167,6 +3217,14 @@ _STAGE_ALIASES = {
     'videoeditnode': 'edit',
     'imagegennode': 'image_generation',
     'videogennode': 'video_generation',
+    # Narrative aliases: normalize the bracketed markers emitted by the
+    # narrative workflow onto the canonical _NARRATIVE_STAGES markers.
+    'narrativeanalysis': 'narrative_analysis',
+    'visualgeneration': 'visual_generation',
+    'imagegeneration': 'image_generation',
+    'segmentedtts': 'segmented_tts',
+    'videoediting': 'video_editing',
+    'finalcritic': 'final_critic',
 }
 
 # Regex to pull the "[Something]" node marker out of a log line.
@@ -3275,7 +3333,12 @@ def _compute_progress(task_id: str, source: str) -> dict:
         return {'status': 'not_found', 'stages': [], 'percent': 0}
 
     wf_type = detect_workflow_type(task_id)
-    stages = _STORY_STAGES if wf_type == 'story' else _AD_STAGES
+    if wf_type == 'story':
+        stages = _STORY_STAGES
+    elif wf_type == 'narrative':
+        stages = _NARRATIVE_STAGES
+    else:
+        stages = _AD_STAGES
     stage_labels = [label for _m, label in stages]
 
     complete = is_task_complete(task_path)
