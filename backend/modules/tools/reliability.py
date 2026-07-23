@@ -227,6 +227,36 @@ def call_external(
     return result
 
 
+# Cached Replicate client configured with a hard HTTP timeout. Without an
+# explicit timeout the SDK's underlying httpx client can block forever on a
+# hung socket (create/get never returns), which defeats ``poll_until``'s
+# ``max_wait`` deadline — observed as a TTS poll frozen at a constant
+# ``cost_time`` with no further status lines. A finite connect/read/write
+# timeout turns a hung connection into an exception that ``call_external``
+# retries and ``poll_until`` can bound.
+_REPLICATE_CLIENT = None
+
+
+def _get_replicate_client():
+    """Return a process-wide Replicate client with a bounded HTTP timeout."""
+    global _REPLICATE_CLIENT
+    if _REPLICATE_CLIENT is not None:
+        return _REPLICATE_CLIENT
+    import os
+    import replicate
+    try:
+        connect_t = float(os.environ.get("ARTALOR_REPLICATE_CONNECT_TIMEOUT", "10"))
+        read_t = float(os.environ.get("ARTALOR_REPLICATE_READ_TIMEOUT", "60"))
+        import httpx
+        timeout = httpx.Timeout(read_t, connect=connect_t)
+        _REPLICATE_CLIENT = replicate.Client(timeout=timeout)
+    except Exception:
+        # Fall back to the default module-level client if the SDK/httpx does
+        # not accept a custom timeout in this version.
+        _REPLICATE_CLIENT = replicate.Client()
+    return _REPLICATE_CLIENT
+
+
 def run_replicate_prediction(
     model: str,
     inputs: dict,
@@ -276,8 +306,10 @@ def run_replicate_prediction(
     import replicate
     from modules.infra import poll_until, PollTimeout
 
+    client = _get_replicate_client()
+
     def _create():
-        return replicate.predictions.create(model, input=inputs)
+        return client.predictions.create(model, input=inputs)
 
     prediction = call_external("replicate", _create, max_retries=max_retries)
 
@@ -293,7 +325,7 @@ def run_replicate_prediction(
     def _poll():
         p = state["pred"]
         if p.status in ("starting", "processing"):
-            state["pred"] = replicate.predictions.get(p.id)
+            state["pred"] = client.predictions.get(p.id)
         cost = time.time() - start
         pi.next_print(f"cost_time:{cost:.1f}s status:{state['pred'].status}")
         return state["pred"]
