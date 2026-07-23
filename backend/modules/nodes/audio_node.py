@@ -542,7 +542,16 @@ class VideoEditNode(ToolNode):
                     continue
                 fd, tmp = tempfile.mkstemp(prefix=f"kb_seg{i}_", suffix=".mp4", dir=self.output_dir)
                 os.close(fd)
-                clip.write_videofile(tmp, fps=24, codec="libx264", audio=False, logger=None)
+                # KenBurns is just a pan/zoom over a still, so a very fast x264
+                # preset + multithreading cuts per-segment encode time ~5-10x
+                # with no visible quality loss. Configurable via env.
+                _kb_preset = os.environ.get("ARTALOR_KENBURNS_PRESET", "ultrafast")
+                _kb_threads = int(os.environ.get("ARTALOR_KENBURNS_THREADS", str(os.cpu_count() or 4)))
+                clip.write_videofile(
+                    tmp, fps=24, codec="libx264", audio=False, logger=None,
+                    preset=_kb_preset, threads=_kb_threads,
+                    ffmpeg_params=["-crf", "23", "-pix_fmt", "yuv420p"],
+                )
                 try:
                     clip.close()
                 except Exception:

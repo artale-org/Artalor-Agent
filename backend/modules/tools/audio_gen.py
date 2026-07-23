@@ -1281,11 +1281,18 @@ def mux_video_with_audio_segments(
     # Broadly-compatible H.264 + AAC encoding. faststart moves the moov atom to
     # the front so the file streams/plays before it's fully downloaded (web).
     ffmpeg_params = ["-movflags", "+faststart", "-pix_fmt", "yuv420p"]
+    # Speed: the final encode is a full-length pass; a faster preset + all cores
+    # cuts it substantially with negligible quality loss for this content.
+    # Env-overridable so quality can be dialed back up if ever needed.
+    _final_preset = os.environ.get("ARTALOR_FINAL_PRESET") or (
+        output_preset if output_preset != "medium" else "veryfast")
+    _final_threads = int(os.environ.get("ARTALOR_FINAL_THREADS", str(os.cpu_count() or 4)))
     write_kwargs = dict(
         codec="libx264",
         audio_codec="aac",
         audio_bitrate=output_audio_bitrate,
-        preset=output_preset,
+        preset=_final_preset,
+        threads=_final_threads,
         ffmpeg_params=ffmpeg_params,
     )
     if output_fps:
