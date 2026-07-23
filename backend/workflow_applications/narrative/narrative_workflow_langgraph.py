@@ -87,6 +87,10 @@ VideoEditNode = infra_audio.VideoEditNode
 # Info-card renderer (N2 — frozen; imported only).
 from modules.tools.infocard import render_info_card
 
+# Per-segment information-design image brief (turns verbatim narration into a
+# rich, layout-aware infographic prompt for the image model).
+from domain_components.prompts.narrative_prompts import NARRATIVE_IMAGE_BRIEF_TEMPLATE
+
 # Narrative planner (W3 — Direction A).
 biz_narrative = __import__('domain_components.generation.narrative_analyzer',
                            fromlist=['NarrativeAnalyzer'])
@@ -443,6 +447,27 @@ def build_app(task_path: str = None, compile_graph: bool = True,
             print(f"⚠️ [visual_generation] t2v generation failed for segment {idx}: {e}")
         return None
 
+    def _image_brief(seg: dict, video_title: str, caption_language: str) -> Optional[str]:
+        """Summarize a segment's verbatim narration into a rich, layout-aware
+        infographic prompt for the image model (fail-safe → returns None)."""
+        narration = (seg.get('narration') or '').strip()
+        if not narration:
+            return None
+        try:
+            prompt = NARRATIVE_IMAGE_BRIEF_TEMPLATE.format(
+                video_title=video_title or '',
+                heading=seg.get('heading', '') or '',
+                segment_text=narration[:1200],
+                caption_language=caption_language or 'the narration language',
+            )
+            resp = narrative_analyzer.chat_model.invoke(prompt)
+            brief = getattr(resp, 'content', resp)
+            brief = brief.strip() if isinstance(brief, str) else ''
+            return brief or None
+        except Exception as e:
+            print(f"⚠️ [visual_generation] image brief failed: {e}")
+            return None
+
     def node_visual_generation(state: dict, force_execute=False, create_new_version=False) -> dict:
         """Dispatch each segment to its visual: info-card / Ken-Burns image / t2v.
 
@@ -455,6 +480,9 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         dvm = DataVersionManager(task_path)
         generated_videos: List[Optional[str]] = []
         segment_images: List[Optional[str]] = []
+
+        video_title = state.get('title') or state.get('topic') or ''
+        caption_lang = state.get('language') or narrative_settings.get('language') or ''
 
         for i, seg in enumerate(segments):
             seg = seg if isinstance(seg, dict) else {}
@@ -475,7 +503,10 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                     if still is None and seg.get('image_prompt'):
                         still = _generate_still_image(seg['image_prompt'], still_path, create_new_version)
             else:
-                prompt = seg.get('image_prompt') or seg.get('heading') or seg.get('narration', '')[:120]
+                brief = _image_brief(seg, video_title, caption_lang)
+                prompt = brief or seg.get('image_prompt') or seg.get('heading') or seg.get('narration', '')[:120]
+                if brief:
+                    print(f"🎨 [visual_generation] segment {i}: using LLM image brief ({len(brief)} chars)")
                 still = _generate_still_image(prompt, still_path, create_new_version)
                 if still is None:
                     # Degrade to an info card of the heading so the segment survives.

@@ -213,6 +213,60 @@ NARRATIVE_ANALYSIS_TEMPLATE = _fmt_from(NARRATIVE_ANALYSIS_TEMPLATE_BODY)
 
 
 # ---------------------------------------------------------------------------
+# Per-segment IMAGE BRIEF template.
+# Turns one segment's (verbatim) narration into a rich, information-dense
+# infographic-style image-generation prompt for gpt-image-2 — with an explicit
+# layout and the segment's KEY INFORMATION (facts, numbers, entities,
+# comparisons) rendered ON the image as labels / callouts / mini-tables.
+# ---------------------------------------------------------------------------
+NARRATIVE_IMAGE_BRIEF_TEMPLATE_BODY = """
+You are an information-design director creating ONE still frame for an explainer
+video. Turn the SEGMENT TEXT below into a single, detailed image-generation
+prompt for a state-of-the-art model (gpt-image-2) that renders crisp on-image
+text. The frame must VISUALLY CONVEY THE SEGMENT'S KEY INFORMATION, not just set
+a mood.
+
+VIDEO TITLE: {video_title}
+SEGMENT HEADING: {heading}
+SEGMENT TEXT (the narration being spoken over this frame):
+---
+{segment_text}
+---
+ON-IMAGE TEXT LANGUAGE: {caption_language}
+
+Do this:
+1. Extract the segment's key information: the core point, key entities/names,
+   any numbers/dates/quantities, and any relationship (comparison, cause->effect,
+   sequence, part-of-whole).
+2. Choose the clearest LAYOUT for that information, e.g.:
+   - a titled diagram with labeled parts / arrows for a process or mechanism;
+   - a two-column comparison or a small table for "A vs B" or structured data;
+   - a labeled timeline for a sequence of dated events;
+   - big-number callouts for key statistics;
+   - a central subject with annotated call-out labels for a concept.
+3. Write ONE image prompt (English design language is fine, but any TEXT that
+   should appear ON the image must be written in {caption_language} and quoted
+   exactly) that specifies: the layout, the concrete visual elements, and the
+   exact on-image text/labels/numbers to render (a title, 2-5 short labels or a
+   compact table, callout figures). Keep on-image text short and legible.
+4. Style: modern, clean infographic; dark background with a cohesive accent
+   color; high contrast; 16:9; professional explainer aesthetic; no clutter.
+
+Return ONLY the final image prompt as a single paragraph (no preamble, no lists).
+""".strip()
+
+
+def build_image_brief_template() -> ChatPromptTemplate:
+    """Build the per-segment image-brief prompt (expects video_title, heading,
+    segment_text, caption_language)."""
+    return _fmt_from(NARRATIVE_IMAGE_BRIEF_TEMPLATE_BODY)
+
+
+#: Ready-to-use per-segment image-brief template.
+NARRATIVE_IMAGE_BRIEF_TEMPLATE = build_image_brief_template()
+
+
+# ---------------------------------------------------------------------------
 # Optional refinement template — re-language / re-detail a single segment's
 # narration if needed (kept for parity with the story translation template;
 # used fail-safe by the analyzer when narration drifts off-language).
@@ -239,6 +293,9 @@ __all__ = [
     "normalize_narration_language",
     "NARRATIVE_ANALYSIS_TEMPLATE_BODY",
     "NARRATIVE_ANALYSIS_TEMPLATE",
+    "NARRATIVE_IMAGE_BRIEF_TEMPLATE_BODY",
+    "NARRATIVE_IMAGE_BRIEF_TEMPLATE",
+    "build_image_brief_template",
     "NARRATIVE_NARRATION_REWRITE_TEMPLATE_BODY",
     "NARRATIVE_NARRATION_REWRITE_TEMPLATE",
 ]
