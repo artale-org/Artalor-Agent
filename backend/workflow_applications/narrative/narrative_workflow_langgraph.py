@@ -696,8 +696,14 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         # Forward the configured editor params here and DEFAULT subtitles to ON
         # unless the config explicitly disables them (subtitle_enable == false).
         try:
+            # Read the LIVE config: run_workflow reassigns
+            # config_manager.workflow_config AFTER build_app captured the
+            # closure ``workflow_config``, so the closure copy is stale/empty on
+            # a real run. Prefer the live config so editor params (subtitle,
+            # outro_card, volumes) actually reach the node.
+            _live_cfg = getattr(config_manager, 'workflow_config', None) or workflow_config or {}
             _editor_params = dict(
-                (workflow_config.get('video_editor', {}) or {}).get('parameters', {}) or {}
+                (_live_cfg.get('video_editor', {}) or {}).get('parameters', {}) or {}
             )
         except Exception:
             _editor_params = {}
