@@ -171,6 +171,39 @@ def make_abort_check(
     return _check
 
 
+class StopRequested(Exception):
+    """Raised to unwind a workflow when a cooperative stop has been requested.
+
+    The server writes the per-task ``__stop_requested__`` marker (and exports its
+    path as ``$ARTALOR_STOP_MARKER``) when the user clicks Stop. Workflows call
+    :func:`check_stop` at node boundaries / between per-segment iterations so the
+    run aborts promptly instead of only when an in-flight Replicate poll notices
+    the marker. Subprocess workflows can also just be killed by the server, but
+    the in-process (rerun / continue) thread path cannot — for those this
+    cooperative check is the only reliable abort, so it lives in shared code.
+    """
+
+
+def stop_requested(stop_marker: Optional[str] = None) -> bool:
+    """Return True when a cooperative stop has been requested.
+
+    Checks the given ``stop_marker`` path, or ``$ARTALOR_STOP_MARKER`` when not
+    provided. Returns False (never raises) when there is no marker configured.
+    """
+    marker = stop_marker or os.getenv(STOP_MARKER_ENV)
+    return bool(marker) and os.path.exists(marker)
+
+
+def check_stop(stop_marker: Optional[str] = None, *, where: str = "") -> None:
+    """Raise :class:`StopRequested` if a cooperative stop has been requested.
+
+    Cheap (a single ``os.path.exists``) so it is safe to call between LangGraph
+    nodes and inside per-segment generation loops.
+    """
+    if stop_requested(stop_marker):
+        raise StopRequested(f"stop requested{(' at ' + where) if where else ''}")
+
+
 def call_external(
     provider: str,
     fn: Callable[..., T],

@@ -90,6 +90,11 @@ sys.path.insert(0, arch_root)
 # Data Version Manager
 from modules.utils.data_version_manager import DataVersionManager
 
+# Cooperative stop: raised/checked at node boundaries so a Stop request aborts
+# the run promptly (the subprocess is also killed by the server, but the
+# in-process rerun/continue thread path can only be stopped cooperatively).
+from modules.tools.reliability import check_stop, StopRequested
+
 # Import infrastructure layer
 infra_base = __import__('modules.nodes.base_node', fromlist=['BaseNode'])
 infra_image = __import__('modules.nodes.image_node', fromlist=['ImageNode'])
@@ -433,6 +438,9 @@ def wrap_node_with_dirty_check(node_func, node_name: str, node_instance=None):
         depends_on = list(input_model.model_fields.keys())
     
     def wrapped_node(state: dict) -> dict:
+        # Cooperative stop: abort at the node boundary so a Stop request halts
+        # the graph within a node hop rather than after the whole node finishes.
+        check_stop(where=f"node:{node_name}")
         # Get execution parameters from state
         force_execute = state.get('_force_execute', False)
         create_new_version = state.get('_create_new_version', False)
@@ -1787,7 +1795,15 @@ def run_workflow(requirement: str = None, product_images: list = None, task_path
                 raise ValueError("Cannot resume: ad_requirement not found in checkpoint and not provided")
         
         # Rerun with None as initial state - LangGraph will use checkpoint
-        final_state = app.invoke(None, config=config)
+        try:
+            final_state = app.invoke(None, config=config)
+        except StopRequested as e:
+            print(f"🛑 Ad creation workflow stopped by request: {e}")
+            try:
+                config_manager.save_records()
+            except Exception:
+                pass
+            return None
     else:
         # Validate inputs for new task
         if not requirement:
@@ -1822,7 +1838,15 @@ def run_workflow(requirement: str = None, product_images: list = None, task_path
         if create_new_version:
             print(f"📝 Mode: Create new version (versioned output files)")
         print("🚀 Running LangGraph workflow...")
-        final_state = app.invoke(initial_state, config=config)
+        try:
+            final_state = app.invoke(initial_state, config=config)
+        except StopRequested as e:
+            print(f"🛑 Ad creation workflow stopped by request: {e}")
+            try:
+                config_manager.save_records()
+            except Exception:
+                pass
+            return None
     
     # Clean up dirty flags after workflow completion
     if '_dirty_flags' in final_state and final_state['_dirty_flags']:

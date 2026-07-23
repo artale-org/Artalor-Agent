@@ -87,6 +87,11 @@ VideoEditNode = infra_audio.VideoEditNode
 # Info-card renderer (N2 — frozen; imported only).
 from modules.tools.infocard import render_info_card
 
+# Cooperative stop: raised/checked at node boundaries so a Stop request aborts
+# the run promptly (subprocess is also killed by the server, but the in-process
+# rerun/continue thread path can only be stopped cooperatively).
+from modules.tools.reliability import check_stop, StopRequested
+
 # Per-segment information-design image brief (turns verbatim narration into a
 # rich, layout-aware infographic prompt for the image model).
 from domain_components.prompts.narrative_prompts import NARRATIVE_IMAGE_BRIEF_TEMPLATE
@@ -258,6 +263,10 @@ def wrap_node_with_dirty_check(node_func, node_name: str, node_instance=None):
     threads the execution options and clears the node's own dirty flag.
     """
     def wrapped_node(state: dict) -> dict:
+        # Cooperative stop: abort at the node boundary before doing any work so a
+        # Stop request halts the graph within a node hop rather than after the
+        # whole (possibly minutes-long) node finishes.
+        check_stop(where=f"node:{node_name}")
         force_execute = state.get('_force_execute', False)
         create_new_version = state.get('_create_new_version', False)
         dirty_flags = dict(state.get('_dirty_flags', {}) or {})
@@ -485,6 +494,7 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         caption_lang = state.get('language') or narrative_settings.get('language') or ''
 
         for i, seg in enumerate(segments):
+            check_stop(where=f"visual_generation:seg{i}")
             seg = seg if isinstance(seg, dict) else {}
             vtype = seg.get('visual_type', 'info_card')
             sub_dir = os.path.join(task_path, f'sub_video_{i}')
@@ -570,6 +580,7 @@ def build_app(task_path: str = None, compile_graph: bool = True,
 
         voiceover_generator._create_new_version = create_new_version
         for i, seg in enumerate(segments):
+            check_stop(where=f"segmented_tts:seg{i}")
             seg = seg if isinstance(seg, dict) else {}
             text = str(seg.get('narration', '')).strip()
             if not text:
@@ -903,35 +914,46 @@ def run_workflow(task_path: str = None, source_text: str = None,
     thread_id = hashlib.md5(actual_task_path.encode()).hexdigest()[:16]
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 60}
 
-    if is_resume_mode:
-        print(f"♻️  Resuming narrative workflow from checkpoint: {actual_task_path}")
-        state_updates = {
-            'target_duration': cfg_target_duration,
-            'video_duration_per_clip': video_clip_duration,
-        }
-        if source_text:
-            state_updates['source_text'] = source_text
-        if cfg_language:
-            state_updates['language'] = cfg_language
-        dirty_flags = load_dirty_flags(actual_task_path)
-        if dirty_flags:
-            state_updates['_dirty_flags'] = dirty_flags
-        app.update_state(config, state_updates)
-        final_state = app.invoke(None, config=config)
-    else:
-        if not source_text:
-            raise ValueError("source_text is required for a new narrative task")
-        print("🚀 Starting Narrative Video Workflow...")
-        print(f"🌐 Language: {cfg_language or 'Chinese (default)'}")
-        print(f"🎯 Target Duration: {cfg_target_duration}s")
-        initial_state = {
-            'source_text': source_text,
-            'language': cfg_language,
-            'target_duration': cfg_target_duration,
-            'video_duration_per_clip': video_clip_duration,
-            '_dirty_flags': {},
-        }
-        final_state = app.invoke(initial_state, config=config)
+    try:
+        if is_resume_mode:
+            print(f"♻️  Resuming narrative workflow from checkpoint: {actual_task_path}")
+            state_updates = {
+                'target_duration': cfg_target_duration,
+                'video_duration_per_clip': video_clip_duration,
+            }
+            if source_text:
+                state_updates['source_text'] = source_text
+            if cfg_language:
+                state_updates['language'] = cfg_language
+            dirty_flags = load_dirty_flags(actual_task_path)
+            if dirty_flags:
+                state_updates['_dirty_flags'] = dirty_flags
+            app.update_state(config, state_updates)
+            final_state = app.invoke(None, config=config)
+        else:
+            if not source_text:
+                raise ValueError("source_text is required for a new narrative task")
+            print("🚀 Starting Narrative Video Workflow...")
+            print(f"🌐 Language: {cfg_language or 'Chinese (default)'}")
+            print(f"🎯 Target Duration: {cfg_target_duration}s")
+            initial_state = {
+                'source_text': source_text,
+                'language': cfg_language,
+                'target_duration': cfg_target_duration,
+                'video_duration_per_clip': video_clip_duration,
+                '_dirty_flags': {},
+            }
+            final_state = app.invoke(initial_state, config=config)
+    except StopRequested as e:
+        # Cooperative stop: exit cleanly WITHOUT writing __complete__ so the
+        # task shows as stopped/continuable. The LangGraph checkpoint already
+        # persisted progress up to the last completed node.
+        print(f"🛑 Narrative workflow stopped by request: {e}")
+        try:
+            config_manager.save_records()
+        except Exception:
+            pass
+        return None
 
     # Clean up dirty flags + write a completion marker.
     save_dirty_flags(actual_task_path, {})

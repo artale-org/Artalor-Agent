@@ -2390,16 +2390,31 @@ def stop_workflow(task_id):
         with open(stop_marker, 'w') as f:
             f.write(str(datetime.now(UTC)))
 
-        # Attempt to signal running process if present (subprocess path).
+        # Terminate the running subprocess if present (subprocess path).
+        # Escalate SIGINT -> SIGTERM -> SIGKILL with short waits so a workflow
+        # that swallows KeyboardInterrupt (broad except in node loops / retry
+        # helpers) or that is blocked inside ffmpeg / an LLM call still dies
+        # within a few seconds instead of running until the current node ends.
         proc = workflow_info.get('process')
         if proc and proc.poll() is None:
-            try:
-                proc.send_signal(signal.SIGINT)
-            except Exception:
+            for sig, wait_s in (
+                (signal.SIGINT, 2.0),
+                (signal.SIGTERM, 2.0),
+                (signal.SIGKILL, 2.0),
+            ):
                 try:
-                    proc.terminate()
+                    proc.send_signal(sig)
                 except Exception:
-                    pass
+                    # Fall back to the high-level API if send_signal is unhappy.
+                    try:
+                        proc.kill() if sig == signal.SIGKILL else proc.terminate()
+                    except Exception:
+                        pass
+                try:
+                    proc.wait(timeout=wait_s)
+                    break  # Process exited; stop escalating.
+                except Exception:
+                    continue  # Still alive — escalate to the next signal.
 
         # Mark as stopped immediately (thread-safe; don't wait for thread).
         # The checkpoint system will save state automatically.
@@ -2602,13 +2617,25 @@ def get_workflow_status(task_id):
             info = running_workflows.get(task_id)
             if info is not None:
                 proc = info.get('process')
-                if proc is not None:
+                # Never resurrect a terminal status: once /api/stop has set
+                # 'stopped' (or the worker set 'completed'/'error'), a still-alive
+                # subprocess that has not yet fully exited must NOT be flipped
+                # back to 'running' — that made the Stop button re-enable and the
+                # UI show 'running' again right after a stop.
+                if proc is not None and info.get('status') not in ('stopped', 'completed', 'error'):
                     if proc.poll() is None:
                         info['status'] = 'running'
                     else:
                         if info.get('status') == 'running':
                             info['status'] = 'completed'
             current_status = info.get('status', 'idle') if info else 'idle'
+
+        # Disk stop-marker is authoritative: if a stop was requested and the
+        # task isn't complete, report 'stopped' regardless of tracking state so
+        # the UI reflects the stop even if the subprocess is still winding down.
+        if current_status not in ('completed', 'error'):
+            if os.path.exists(os.path.join(task_path, '__stop_requested__')):
+                current_status = 'stopped'
 
         # Check if workflow is running
         is_running = current_status == 'running'
@@ -3153,15 +3180,29 @@ def _compute_progress(task_id: str, source: str) -> dict:
     running = False
     tracked_status = None
     try:
-        info = running_workflows.get(task_id)
-        if info is not None:
-            tracked_status = info.get('status')
-            proc = info.get('process')
-            if proc is not None and proc.poll() is None:
-                running = True
-                tracked_status = 'running'
+        with running_workflows_lock:
+            info = running_workflows.get(task_id)
+            if info is not None:
+                tracked_status = info.get('status')
+                proc = info.get('process')
+                # Do not report 'running' for a task that has already been
+                # stopped/completed/errored even if its subprocess has not yet
+                # fully exited — otherwise a Stop is masked until the process
+                # actually dies.
+                if (proc is not None and proc.poll() is None
+                        and tracked_status not in ('stopped', 'completed', 'error')):
+                    running = True
+                    tracked_status = 'running'
     except Exception:
         pass
+
+    # Disk-based cooperative-stop marker: /api/stop writes this before the
+    # subprocess has necessarily exited, so honour it as an authoritative
+    # 'stopped' signal (also covers the case where tracking state was lost).
+    stop_requested = os.path.exists(os.path.join(task_path, '__stop_requested__'))
+    if stop_requested and not complete:
+        running = False
+        tracked_status = 'stopped'
 
     stage_index, current_node = _detect_current_stage(task_path, stages)
     asset_count = _count_assets(task_path)

@@ -75,6 +75,10 @@ sys.path.insert(0, arch_root)
 # Data Version Manager
 from modules.utils.data_version_manager import DataVersionManager
 from modules.tools.audio_gen import replicate_tts
+# Cooperative stop: raised/checked at node boundaries so a Stop request aborts
+# the run promptly (the subprocess is also killed by the server, but the
+# in-process rerun/continue thread path can only be stopped cooperatively).
+from modules.tools.reliability import check_stop, StopRequested
 
 # Import infrastructure layer
 infra_base = __import__('modules.nodes.base_node', fromlist=['BaseNode'])
@@ -446,6 +450,9 @@ def wrap_node_with_dirty_check(node_func, node_name: str, node_instance=None):
         depends_on = list(input_model.model_fields.keys())
     
     def wrapped_node(state: dict) -> dict:
+        # Cooperative stop: abort at the node boundary so a Stop request halts
+        # the graph within a node hop rather than after the whole node finishes.
+        check_stop(where=f"node:{node_name}")
         force_execute = state.get('_force_execute', False)
         create_new_version = state.get('_create_new_version', False)
         dirty_flags = state.get('_dirty_flags', {}).copy()
@@ -1512,7 +1519,15 @@ def run_workflow(task_path: str = None, story: str = None, workflow_config_path:
                 raise ValueError("Cannot resume: story not found in checkpoint and not provided")
         
         # Rerun with None as initial state - LangGraph will use checkpoint
-        final_state = app.invoke(None, config=config)
+        try:
+            final_state = app.invoke(None, config=config)
+        except StopRequested as e:
+            print(f"🛑 Story video workflow stopped by request: {e}")
+            try:
+                config_manager.save_records()
+            except Exception:
+                pass
+            return None
     else:
         # Validate inputs for new task
         if not story:
@@ -1537,7 +1552,15 @@ def run_workflow(task_path: str = None, story: str = None, workflow_config_path:
         print(f"📁 Task directory (LangGraph): {actual_task_path}")
         print(f"🔑 Thread ID: {thread_id}")
         print("🚀 Running LangGraph workflow...")
-        final_state = app.invoke(initial_state, config=config)
+        try:
+            final_state = app.invoke(initial_state, config=config)
+        except StopRequested as e:
+            print(f"🛑 Story video workflow stopped by request: {e}")
+            try:
+                config_manager.save_records()
+            except Exception:
+                pass
+            return None
     
     # Clean up dirty flags after workflow completion
     if '_dirty_flags' in final_state and final_state['_dirty_flags']:
