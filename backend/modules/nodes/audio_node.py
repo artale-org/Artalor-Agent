@@ -587,6 +587,10 @@ class VideoEditNode(ToolNode):
                     if os.path.isdir(parent):
                         base = parent
                         break
+            if not base:
+                tp = getattr(self, "task_path", None)
+                if tp and os.path.isdir(tp):
+                    base = os.path.abspath(tp)
             if base:
                 subdir = os.path.join(base, f"sub_video_{index}")
                 for name in ("image_first_v1.png", "image_last_v1.png",
