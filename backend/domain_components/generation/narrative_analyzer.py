@@ -350,6 +350,7 @@ class NarrativeAnalyzer:
         "source_text": ["source_text", "text", "story", "content", "article"],
         "narration_language_preference": ["narration_language_preference", "language"],
         "target_duration": ["target_duration"],
+        "fidelity": ["fidelity", "narrative_fidelity"],
     }
 
     # Narration pacing heuristics (words/second) — matched to the segmented TTS
@@ -423,23 +424,65 @@ class NarrativeAnalyzer:
             cls._map_input(inputs, "narration_language_preference")
         )
 
-        # Per-segment word budget derived from the target duration spread across
-        # the (approximate) mid-point segment count. Bounded to sane values.
-        approx_segments = max(min_segments, min(max_segments, round(target_duration / 10) or min_segments))
-        per_seg_seconds = max(4.0, float(target_duration) / max(1, approx_segments))
-        target_words = max(12, int(per_seg_seconds * cls.words_per_second))
-        min_words = max(8, int(target_words * 0.6))
-        max_words = int(target_words * 1.8)
+        # Fidelity mode controls how closely the narration follows the source.
+        #  - "verbatim" (DEFAULT for narrative): read the user's script almost as
+        #    written — reproduce wording closely, only clean OCR noise / trim
+        #    genuinely redundant filler. Coverage should be ~near-complete, so the
+        #    length is driven by the SOURCE, not by target_duration.
+        #  - "condensed": a faithful-but-shorter retelling bounded by target_duration.
+        fidelity = str(cls._map_input(inputs, "fidelity") or "verbatim").strip().lower()
+        if fidelity not in ("verbatim", "condensed"):
+            fidelity = "verbatim"
+
+        source_clean = str(source_text).strip()
+        source_len = len(source_clean)
+
+        if fidelity == "verbatim":
+            # Segment count follows the SOURCE size (~1 segment per ~160 chars),
+            # so long scripts get more segments and are read in full rather than
+            # squeezed into a fixed duration. Word budget is generous (a ceiling
+            # only, to avoid one runaway segment) and NOT tied to target_duration.
+            approx_segments = max(min_segments,
+                                  min(max_segments, round(source_len / 160) or min_segments))
+            min_words = 0            # no lower bound: mirror the source chunk
+            max_words = 400          # generous ceiling per segment
+            fidelity_directive = (
+                "FIDELITY = VERBATIM. The user supplied a SCRIPT they want read. "
+                "Reproduce the source's wording CLOSELY and COMPLETELY — each "
+                "segment's narration should be essentially the corresponding "
+                "passage of the source, only lightly edited for listenability: "
+                "fix OCR noise (stray spaces, broken digits, odd line breaks), "
+                "drop pure formatting/heading lines, and trim only genuinely "
+                "redundant filler. Do NOT paraphrase away content, do NOT "
+                "summarize, and do NOT compress to save time — aim to cover "
+                "~95%+ of the source's sentences across the segments, in order."
+            )
+        else:
+            approx_segments = max(min_segments,
+                                  min(max_segments, round(target_duration / 10) or min_segments))
+            per_seg_seconds = max(4.0, float(target_duration) / max(1, approx_segments))
+            target_words = max(12, int(per_seg_seconds * cls.words_per_second))
+            min_words = max(8, int(target_words * 0.6))
+            max_words = int(target_words * 1.8)
+            fidelity_directive = (
+                "FIDELITY = CONDENSED. Produce a faithful but tighter retelling "
+                "that fits roughly the target duration; still preserve all key "
+                "facts, numbers, names and the through-line."
+            )
+
+        # Segment-count guidance passed to the prompt follows the chosen mode.
+        eff_min_segments = min(max(min_segments, approx_segments - 2), max_segments)
+        eff_max_segments = max_segments
 
         mapped_inputs = {
-            "source_text": str(source_text).strip(),
+            "source_text": source_clean,
             "narration_language": normalized_language,
             "narration_language_instruction": language_instruction,
-            "min_segments": min_segments,
-            "max_segments": max_segments,
+            "min_segments": eff_min_segments,
+            "max_segments": eff_max_segments,
             "max_t2v": max_t2v,
-            "min_words": min_words,
             "max_words": max_words,
+            "fidelity_directive": fidelity_directive,
         }
 
         plan = cls._run_with_reflection(node, mapped_inputs)

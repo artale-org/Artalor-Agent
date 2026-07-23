@@ -128,6 +128,8 @@ coherent SEGMENTS that, read aloud back-to-back, faithfully and completely
 retell the source — this is a RETELLING, NOT an advertisement and NOT a terse
 summary. Preserve the facts, the numbers, the names and the argument.
 
+{fidelity_directive}
+
 NARRATION LANGUAGE
 - Target narration language: {narration_language}
 - Language instruction: {narration_language_instruction}
@@ -146,15 +148,17 @@ inventing a precise wrong figure):
 PLANNING RULES
 1. Break the source into {min_segments}-{max_segments} SEGMENTS that follow the
    source's own order and structure (respect its chapters / acts / sections /
-   appendices). Each segment covers one coherent idea, beat, or section.
-2. Faithfulness bar: across all segments the narration must cover the source's
-   key information end to end. Do NOT drop important facts, figures, entities,
-   causes/effects, or the through-line. It is fine to lightly smooth OCR noise
-   and connect sentences for listenability, but do not add claims not supported
-   by the source.
-3. Detail budget: aim for roughly {min_words}-{max_words} spoken words PER
-   segment (natural narration pace). Longer, information-dense sections deserve
-   their own segment rather than being compressed.
+   appendices). Each segment covers one coherent idea, beat, or section. Use as
+   many segments as the source needs so nothing is dropped.
+2. Faithfulness bar: the narration across all segments must cover the source
+   END TO END. Do NOT drop facts, figures, entities, causes/effects, or the
+   through-line. Follow the source's actual sentences and wording; connect them
+   for listenability but do not paraphrase content away or add unsupported claims.
+3. Length: each segment's narration should mirror the length of the source
+   passage it covers (roughly up to {max_words} spoken words per segment as a
+   ceiling only — do NOT compress below what the source says to save time).
+   A long, information-dense section deserves its own longer segment or should
+   be split into several segments, never squeezed.
 4. For EACH segment decide a ``visual_type`` using this heuristic:
    - ``info_card``  -> chapter/section titles, definitions, key data points,
      comparisons, enumerations, timelines, pulled quotes, statistics. PREFER

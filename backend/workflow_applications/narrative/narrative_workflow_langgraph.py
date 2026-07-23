@@ -221,6 +221,7 @@ class WorkflowState(TypedDict, total=False):
     summary: Annotated[str, replace_value]
     segments: Annotated[list, replace_value]           # list of narrated-segment dicts
     narration_language_preference: Annotated[str, replace_value]
+    fidelity: Annotated[str, replace_value]  # verbatim (default) | condensed
     narration_language_instruction: Annotated[str, replace_value]
 
     # Visual generation output
@@ -347,8 +348,14 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         """Segment the source text into a narrated-explainer plan."""
         state_with_options = {**state, '_force_execute': force_execute,
                               '_create_new_version': create_new_version}
-        # Ensure the planner sees the language + duration.
+        # Ensure the planner sees the language + duration + fidelity.
         state_with_options.setdefault('narration_language_preference', state.get('language'))
+        # Fidelity: how closely to follow the user's script. Default "verbatim"
+        # (read the script almost as written) so the whole text is spoken; can be
+        # set to "condensed" via config for a shorter faithful retelling.
+        state_with_options.setdefault(
+            'fidelity',
+            state.get('fidelity') or narrative_settings.get('fidelity', 'verbatim'))
         result = narrative_analyzer(state_with_options)
         payload = result.get('narrative_analysis', result) if isinstance(result, dict) else {}
 
