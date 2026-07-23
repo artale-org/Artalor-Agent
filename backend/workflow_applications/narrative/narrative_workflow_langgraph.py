@@ -663,7 +663,19 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         # ``frames[i]['duration']`` (e.g. "6.0s") to size each still clip. We feed
         # it the TTS-derived slot durations so each visual holds for the full
         # narration of that segment (whole text is read; total tracks text length).
+        #
+        # Crossfade transitions overlap adjacent clips (padding = -fade), which
+        # SHORTENS the concatenated video by ~fade per boundary. The narration
+        # track, however, is laid at non-overlapped positions, so without
+        # compensation the crossfaded video ends up shorter than the narration and
+        # the LAST segment's audio gets trimmed. Compensate by adding ``fade`` to
+        # every still clip's duration so the post-overlap video length still
+        # covers the full narration, and give the final segment a little extra
+        # tail so its audio never gets clipped.
+        fade = float(narrative_settings.get('transition_duration', 0.4))
+        tail_guard = float(narrative_settings.get('final_tail_guard', 1.0))
         slot_durations = list(state.get('segment_slot_durations') or [])
+        n_seg = len(segments)
         subtitle_segments = []
         frames = []
         for idx, seg in enumerate(segments):
@@ -675,10 +687,15 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                     dur = float(slot_durations[idx])
                 except (TypeError, ValueError):
                     dur = None
+            if dur:
+                dur += fade                     # offset crossfade overlap loss
+                if idx == n_seg - 1:
+                    dur += tail_guard           # guarantee the last tail is not clipped
             frames.append({'duration': f"{dur:.2f}s" if dur else "6.0s"})
         state_with_options['segments'] = subtitle_segments
         state_with_options['frames'] = frames
         state_with_options['storyboard_frames'] = frames
+        state_with_options['transition_duration'] = fade
 
         result = video_editor(state_with_options)
         if isinstance(result, dict) and 'video_editing' in result:

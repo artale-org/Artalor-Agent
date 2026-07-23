@@ -2,7 +2,7 @@
   "description": "Narrative (explainer) video workflow configuration template - optional at runtime",
   "version": "1.0",
   "image_generation": {
-    "model": "google/nano-banana-pro",
+    "model": "openai/gpt-image-2",
     "parameters": {
       "aspect_ratio": "16:9",
       "output_format": "png"
@@ -18,7 +18,7 @@
     "model": "minimax/speech-02-hd",
     "parameters": {
       "voice_id": "Wise_Woman",
-      "speed": 1,
+      "speed": 1.15,
       "volume": 1,
       "language_boost": "Chinese"
     }
