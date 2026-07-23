@@ -230,6 +230,7 @@ class WorkflowState(TypedDict, total=False):
     # TTS output
     voiceover_path: Annotated[str, replace_value]
     segment_voiceover_paths: Annotated[list, replace_value]
+    segment_slot_durations: Annotated[list, replace_value]  # per-segment visual/audio slot seconds
 
     # Final output
     final_video: Annotated[str, replace_value]
@@ -515,12 +516,15 @@ def build_app(task_path: str = None, compile_graph: bool = True,
             tts_overrides['language_boost'] = lang
 
         generated_videos = state.get('generated_videos') or []
-        # Per-segment slot durations: real clip length for t2v, still_duration else.
+        # Per-segment slot durations. For a real t2v clip use its measured length;
+        # for a still (info-card / Ken-Burns image) the slot is decided AFTER TTS
+        # below so the visual holds for the FULL narration (the whole text must be
+        # read). Here we only seed t2v slots; stills stay None until TTS is known.
         slot_durations: List[Optional[float]] = []
         for i in range(len(segments)):
             vp = generated_videos[i] if i < len(generated_videos) else None
             dur = _measure_video_duration(vp) if vp else None
-            slot_durations.append(dur if dur else still_duration)
+            slot_durations.append(dur)  # None for stills -> filled from TTS below
 
         segment_paths: List[Optional[str]] = []
         segment_durations: List[Optional[float]] = []
@@ -572,6 +576,27 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                 segment_paths.append(None)
                 segment_durations.append(None)
 
+        # Finalize slot durations so the WHOLE narration is heard: for still
+        # segments (info-card / Ken-Burns image, no real t2v clip) hold the visual
+        # for the full TTS length + a small tail pause. This makes the total video
+        # length track the text length instead of a fixed per-card duration.
+        tail_pad = float(narrative_settings.get('segment_tail_padding', 0.6))
+        min_still = float(narrative_settings.get('min_segment_duration', 2.0))
+        for i in range(len(slot_durations)):
+            if slot_durations[i] is not None:
+                continue  # real t2v clip length already set
+            tts_dur = segment_durations[i] if i < len(segment_durations) else None
+            if tts_dur and tts_dur > 0:
+                slot_durations[i] = max(min_still, float(tts_dur) + tail_pad)
+            else:
+                slot_durations[i] = still_duration  # no narration -> default still
+        try:
+            _total = sum(d for d in slot_durations if d)
+            print(f"⏱️ [segmented_tts] Planned total video ~{_total:.1f}s "
+                  f"across {len(slot_durations)} segments (follows text length)")
+        except Exception:
+            pass
+
         # Concatenate into one full narration track aligned to the slots.
         voiceover_path = voiceover_generator.prepare_output_path(
             os.path.join(voiceover_generator.output_dir, 'voiceover.mp3'))
@@ -593,10 +618,12 @@ def build_app(task_path: str = None, compile_graph: bool = True,
             except Exception as e:
                 print(f"⚠️ [segmented_tts] Failed to persist voiceover metadata: {e}")
             return {'voiceover_path': voiceover_path,
-                    'segment_voiceover_paths': segment_paths}
+                    'segment_voiceover_paths': segment_paths,
+                    'segment_slot_durations': slot_durations}
 
         print("⚠️ [segmented_tts] No narration produced; final video will have no voiceover")
-        return {'voiceover_path': None, 'segment_voiceover_paths': segment_paths}
+        return {'voiceover_path': None, 'segment_voiceover_paths': segment_paths,
+                'segment_slot_durations': slot_durations}
 
     # ------------------------------------------------------------------
     # Node: video_editing
@@ -625,11 +652,26 @@ def build_app(task_path: str = None, compile_graph: bool = True,
             print(f"⚠️ [video_editing] Could not load voiceover from version manager: {e}")
 
         # Subtitles: the edit node reads ``segments[i]['segment_text']``.
+        # Per-segment durations: the edit node's Ken-Burns fallback reads a
+        # ``frames[i]['duration']`` (e.g. "6.0s") to size each still clip. We feed
+        # it the TTS-derived slot durations so each visual holds for the full
+        # narration of that segment (whole text is read; total tracks text length).
+        slot_durations = list(state.get('segment_slot_durations') or [])
         subtitle_segments = []
-        for seg in segments:
+        frames = []
+        for idx, seg in enumerate(segments):
             seg = seg if isinstance(seg, dict) else {}
             subtitle_segments.append({'segment_text': seg.get('narration', '')})
+            dur = None
+            if idx < len(slot_durations) and slot_durations[idx]:
+                try:
+                    dur = float(slot_durations[idx])
+                except (TypeError, ValueError):
+                    dur = None
+            frames.append({'duration': f"{dur:.2f}s" if dur else "6.0s"})
         state_with_options['segments'] = subtitle_segments
+        state_with_options['frames'] = frames
+        state_with_options['storyboard_frames'] = frames
 
         result = video_editor(state_with_options)
         if isinstance(result, dict) and 'video_editing' in result:
