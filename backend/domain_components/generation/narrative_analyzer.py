@@ -592,6 +592,16 @@ class NarrativeAnalyzer:
         n = len(chunks)
 
         out = []
+        # Track the visual signature (heading + info_card_spec / image_prompt)
+        # already emitted so recycled specs never render an IDENTICAL visual for
+        # a DIFFERENT segment. Cycling ``segments[i % len(segments)]`` below reuses
+        # the LLM's visual choices when there are more verbatim chunks than
+        # planner segments; without de-duplication that makes e.g. segment 8 copy
+        # segment 0's info_card_spec verbatim and render a byte-identical image,
+        # which looks like segment 0's visual reappearing later (or segment 8's
+        # image showing up where segment 0's should be). Each segment must stay
+        # visually distinct so its own narration is paired with its own visual.
+        seen_sigs: set = set()
         for i in range(n):
             # Reuse the LLM's per-segment visual choices, cycling if there are
             # more chunks than the LLM produced.
@@ -601,7 +611,89 @@ class NarrativeAnalyzer:
             base["narration"] = chunks[i]           # <-- verbatim source chunk
             base.setdefault("heading", "")
             base.setdefault("visual_type", "info_card")
+
+            # De-duplicate recycled visuals so each segment is distinct.
+            sig = cls._visual_signature(base)
+            if sig in seen_sigs:
+                base = cls._distinguish_visual(base, i)
+                sig = cls._visual_signature(base)
+            seen_sigs.add(sig)
             out.append(base)
+        return out
+
+    @staticmethod
+    def _visual_signature(seg: dict) -> str:
+        """Stable signature of a segment's rendered visual (order-independent).
+
+        Two segments with the same signature would render the SAME image, so
+        this drives de-duplication. Ignores fields that do not affect the
+        rendered still (narration / segment_index).
+        """
+        import json as _json
+
+        try:
+            spec = seg.get("info_card_spec")
+            key = {
+                "visual_type": seg.get("visual_type"),
+                "heading": (seg.get("heading") or "").strip(),
+                "info_card_spec": spec if isinstance(spec, dict) else None,
+                "image_prompt": (seg.get("image_prompt") or "").strip(),
+            }
+            return _json.dumps(key, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            return repr(seg.get("info_card_spec")) + repr(seg.get("image_prompt"))
+
+    @classmethod
+    def _distinguish_visual(cls, seg: dict, index: int) -> dict:
+        """Make a recycled/duplicate visual distinct for segment ``index``.
+
+        Derives a distinguishing visual from the segment's OWN narration so the
+        still reflects this segment's content instead of a copied earlier one.
+        Prefers a fresh ``info_card`` title built from the chunk's leading
+        sentence; if that is empty, falls back to appending the (1-based) segment
+        number to the existing title/subtitle so the render is unique. For
+        image-based visuals, appends a short narration snippet to the prompt so
+        the generated image differs per segment.
+        """
+        out = dict(seg)
+        narration = (out.get("narration") or "").strip()
+        vtype = out.get("visual_type") or "info_card"
+        # Leading sentence of this segment's own narration (bounded).
+        lead = ""
+        try:
+            sents = cls._split_sentences(narration)
+            lead = (sents[0] if sents else narration).strip()
+        except Exception:
+            lead = narration
+        lead = lead[:48].strip()
+
+        if vtype in ("ken_burns_image", "t2v"):
+            prompt = (out.get("image_prompt") or "").strip()
+            snippet = lead or f"segment {index + 1}"
+            out["image_prompt"] = (f"{prompt} — {snippet}" if prompt else snippet)[:300]
+            return out
+
+        # info_card: rebuild a distinct title card from this segment's content.
+        spec = out.get("info_card_spec")
+        if lead:
+            new_spec: Dict[str, Any] = {"type": "title", "title": lead}
+            heading = (out.get("heading") or "").strip()
+            if heading:
+                new_spec["subtitle"] = heading
+            out["info_card_spec"] = new_spec
+            out["heading"] = lead
+        elif isinstance(spec, dict):
+            new_spec = dict(spec)
+            suffix = f" ({index + 1})"
+            if str(new_spec.get("title", "")).strip():
+                new_spec["title"] = f"{new_spec['title']}{suffix}"
+            elif str(new_spec.get("subtitle", "")).strip():
+                new_spec["subtitle"] = f"{new_spec['subtitle']}{suffix}"
+            else:
+                new_spec["title"] = f"{index + 1}"
+            out["info_card_spec"] = new_spec
+        else:
+            out["info_card_spec"] = {"type": "title", "title": f"{index + 1}"}
         return out
 
     @staticmethod
