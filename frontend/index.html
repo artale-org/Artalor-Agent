@@ -149,6 +149,19 @@ See LICENSE.md for full terms.
             <!-- Model Selection Section (Story) -->
             <div class="models-section">
                 <div class="model-selector">
+                    <label for="story-creativity">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 7.4H22l-6 4.4 2.3 7.2L12 16.8 5.7 21l2.3-7.2-6-4.4h7.6z"/></svg>
+                        Creativity
+                    </label>
+                    <select id="story-creativity" name="story_creativity" class="model-dropdown" aria-describedby="story-creativity-hint">
+                        <option value="faithful">Faithful — follow the story exactly</option>
+                        <option value="balanced" selected>Balanced — enrich detail &amp; drama</option>
+                        <option value="bold">Bold — expand an idea into a short film</option>
+                    </select>
+                    <div id="story-creativity-hint" class="input-hint" style="margin-top: 6px;">Faithful keeps to your text; Balanced (default) adds detail while keeping the storyline; Bold turns a one-line idea into a full short film.</div>
+                </div>
+
+                <div class="model-selector">
                     <label for="story-target-duration">
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                         Target Duration

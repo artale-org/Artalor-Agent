@@ -488,6 +488,10 @@ document.addEventListener('DOMContentLoaded', function() {
             const storyTargetDuration = document.getElementById('story-target-duration');
             if (storyTargetDuration && storyTargetDuration.value) formData.append('target_duration', storyTargetDuration.value);
 
+            // Add story creativity level (faithful | balanced | bold; default balanced)
+            const storyCreativity = document.getElementById('story-creativity');
+            formData.append('story_creativity', (storyCreativity && storyCreativity.value) ? storyCreativity.value : 'balanced');
+
             // Add selected models
             const storyImageModel = document.getElementById('story-image-model');
             const storyVideoModel = document.getElementById('story-video-model');
