@@ -495,6 +495,17 @@ class NarrativeAnalyzer:
         for i, seg in enumerate(cleaned):
             seg["segment_index"] = i
 
+        # VERBATIM guarantee: the LLM tends to summarize even when told not to, so
+        # in verbatim mode we OVERWRITE each segment's narration with the actual
+        # source text, chunked deterministically to align with the LLM's segment
+        # count. This guarantees ~full coverage (the user's script is read as
+        # written) while still using the LLM's per-segment heading + visual choice.
+        if fidelity == "verbatim":
+            try:
+                cleaned = cls._enforce_verbatim_narration(source_clean, cleaned, max_segments)
+            except Exception as e:
+                print(f"⚠️ [narrative_analysis] verbatim enforcement skipped: {e}")
+
         result = dict(plan) if isinstance(plan, dict) else {}
         result["segments"] = cleaned
         result.setdefault("language", normalized_language)
@@ -503,6 +514,70 @@ class NarrativeAnalyzer:
         result["segment_count"] = len(cleaned)
         result["max_t2v"] = max_t2v
         return result
+
+    # ------------------------------------------------------------------
+    # Verbatim narration enforcement
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _clean_source_for_reading(text: str) -> str:
+        """Lightly clean OCR/formatting noise from source text for narration.
+
+        Removes stray internal spaces around CJK, collapses whitespace, and drops
+        pure separator lines — WITHOUT dropping content words.
+        """
+        import re
+        lines = []
+        for ln in text.splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            # skip pure rule/separator lines
+            if re.fullmatch(r"[-=_·•\s]{3,}", s):
+                continue
+            lines.append(s)
+        joined = "\n".join(lines)
+        # collapse spaces that OCR inserted between CJK characters
+        joined = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", joined)
+        joined = re.sub(r"[ \t]{2,}", " ", joined)
+        return joined.strip()
+
+    @classmethod
+    def _split_sentences(cls, text: str) -> list:
+        """Split cleaned source into sentence-ish units (CJK + latin aware)."""
+        import re
+        # split after CJK terminal punctuation or latin .!? , and on newlines
+        parts = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
+        return [p.strip() for p in parts if p and p.strip()]
+
+    @classmethod
+    def _enforce_verbatim_narration(cls, source_text: str, segments: list, max_segments: int) -> list:
+        """Overwrite each segment's narration with the corresponding source chunk.
+
+        Splits the (cleaned) source into ``len(segments)`` roughly equal chunks by
+        sentences, in order, so every sentence of the source is spoken. Keeps the
+        LLM-chosen heading / visual_type / info_card_spec for each segment.
+        """
+        clean = cls._clean_source_for_reading(source_text)
+        sents = cls._split_sentences(clean)
+        if not sents:
+            return segments
+        n = max(1, min(len(segments) or 1, max_segments, len(sents)))
+        # distribute sentences across n chunks as evenly as possible, in order
+        import math
+        per = math.ceil(len(sents) / n)
+        chunks = ["".join(sents[i:i + per]) for i in range(0, len(sents), per)]
+        chunks = [c for c in chunks if c.strip()]
+        n = len(chunks)
+
+        out = []
+        for i in range(n):
+            base = dict(segments[i]) if i < len(segments) and isinstance(segments[i], dict) else {}
+            base["segment_index"] = i
+            base["narration"] = chunks[i]           # <-- verbatim source chunk
+            base.setdefault("heading", "")
+            base.setdefault("visual_type", "info_card")
+            out.append(base)
+        return out
 
     @staticmethod
     def _run_with_reflection(node: ChatNode, mapped_inputs: dict) -> dict:
