@@ -26,6 +26,14 @@ load_dotenv()
 
 app = Flask(__name__, static_folder='../frontend')
 
+# Preserve dict insertion order in JSON responses. Flask's provider defaults to
+# sort_keys=True, which alphabetizes keys and would reorder /api/results
+# sub_video_<n> groups to 0,1,10,11,2,... overriding our numeric ordering.
+try:
+    app.json.sort_keys = False
+except Exception:
+    app.config['JSON_SORT_KEYS'] = False
+
 # Silence only the noisy polling access logs (keep other logs).
 # These lines are emitted by Werkzeug's request logger, not app.logger.
 class _WerkzeugPollingFilter(logging.Filter):
@@ -916,15 +924,25 @@ def generate_narrative():
     language = _norm(request.form.get('language')) or 'Chinese'
 
     # Narrative explainers are typically longer than ads/stories; allow up to 8 min.
-    target_duration = request.form.get('target_duration', '120')
-    try:
-        target_duration = int(target_duration)
-        if target_duration < 15:
-            target_duration = 15
-        elif target_duration > 480:
-            target_duration = 480
-    except (ValueError, TypeError):
-        target_duration = 120
+    # target_duration='auto' (the "Auto (follow text)" default) means UNSET: the
+    # video length should follow the narration text, so we neither inject a numeric
+    # target into the config nor pass --target-duration to the subprocess. Only an
+    # explicit numeric value is honoured (clamped 15-480s).
+    raw_target_duration = request.form.get('target_duration', 'auto')
+    if isinstance(raw_target_duration, str):
+        raw_target_duration = raw_target_duration.strip()
+    if raw_target_duration in ('auto', '', None):
+        target_duration = None  # follow-text: leave duration to the narration
+    else:
+        try:
+            target_duration = int(raw_target_duration)
+            if target_duration < 15:
+                target_duration = 15
+            elif target_duration > 480:
+                target_duration = 480
+        except (ValueError, TypeError):
+            # Unparseable value -> treat as follow-text rather than a bogus 120.
+            target_duration = None
 
     user_openai_api_key = _norm(request.form.get('user_openai_api_key'))
     user_replicate_api_token = _norm(request.form.get('user_replicate_api_token'))
@@ -964,6 +982,37 @@ def generate_narrative():
                                 return {p: d['default'] for p, d in model_def['parameters'].items() if 'default' in d}
                 return {}
 
+            def get_model_param_options(model_type, model_name, param_name):
+                """Return the allowed option list for a model parameter (or None)."""
+                if 'models' in models_config and model_type in models_config['models']:
+                    base = model_name.split(':')[0] if isinstance(model_name, str) else model_name
+                    for key in [model_name, base]:
+                        if key in models_config['models'][model_type]:
+                            model_def = models_config['models'][model_type][key]
+                            pdef = (model_def.get('parameters', {}) or {}).get(param_name, {})
+                            opts = pdef.get('options')
+                            if isinstance(opts, list) and opts:
+                                return opts
+                return None
+
+            def merge_model_params(model_type, model_name, template_params):
+                """Fill missing keys from the model's defaults WITHOUT clobbering
+                the template's explicit choices (e.g. aspect_ratio/output_format).
+
+                For keys the template DOES set, keep the template value only when
+                it is valid for the selected model; otherwise fall back to the
+                model default so we never emit an option the model rejects.
+                """
+                defaults = get_model_default_params(model_type, model_name)
+                merged = dict(defaults)
+                for k, v in (template_params or {}).items():
+                    opts = get_model_param_options(model_type, model_name, k)
+                    if opts is not None and v not in opts:
+                        # Template value invalid for this model: keep model default.
+                        continue
+                    merged[k] = v
+                return merged
+
             def _base(m):
                 return m.split(':')[0] if isinstance(m, str) and m else m
 
@@ -980,25 +1029,34 @@ def generate_narrative():
                 default_cfg.setdefault('image_generation', {})
                 template_default_image = default_cfg.get('image_generation', {}).get('model', '')
                 default_cfg['image_generation']['model'] = _canonical_with_template_default(image_model, template_default_image)
-                params = get_model_default_params('image_generation', _base(image_model))
-                if params:
-                    default_cfg['image_generation']['parameters'] = params
+                # MERGE model defaults under the template's explicit params so a
+                # user's model choice does not silently clobber aspect_ratio /
+                # output_format back to the model default (e.g. reverting the
+                # 16:9 landscape explainer canvas to 1:1). Template values that
+                # are invalid for the selected model fall back to that model's
+                # default so we never emit an unsupported option.
+                template_image_params = default_cfg.get('image_generation', {}).get('parameters', {}) or {}
+                merged = merge_model_params('image_generation', _base(image_model), template_image_params)
+                if merged:
+                    default_cfg['image_generation']['parameters'] = merged
 
             if video_model:
                 default_cfg.setdefault('video_generation', {})
                 template_default_video = default_cfg.get('video_generation', {}).get('model', '')
                 default_cfg['video_generation']['model'] = _canonical_with_template_default(video_model, template_default_video)
-                params = get_model_default_params('video_generation', _base(video_model))
-                if params:
-                    default_cfg['video_generation']['parameters'] = params
+                template_video_params = default_cfg.get('video_generation', {}).get('parameters', {}) or {}
+                merged = merge_model_params('video_generation', _base(video_model), template_video_params)
+                if merged:
+                    default_cfg['video_generation']['parameters'] = merged
 
             if audio_model:
                 default_cfg.setdefault('tts', {})
                 template_default_audio = default_cfg.get('tts', {}).get('model', '')
                 default_cfg['tts']['model'] = _canonical_with_template_default(audio_model, template_default_audio)
-                params = get_model_default_params('tts', _base(audio_model))
-                if params:
-                    default_cfg['tts']['parameters'] = params
+                template_tts_params = default_cfg.get('tts', {}).get('parameters', {}) or {}
+                merged = merge_model_params('tts', _base(audio_model), template_tts_params)
+                if merged:
+                    default_cfg['tts']['parameters'] = merged
 
         # Inject target_duration + language into the config.
         default_cfg.setdefault('global_settings', {})
