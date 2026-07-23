@@ -413,18 +413,42 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Load the storyboard + monologue sidecars (best-effort) and render tiles.
+    // The three workflows use different sidecar filenames, so probe the known
+    // spellings and use whichever exists:
+    //   - storyboard: storyboard_design_v1.json (ad/story). Narrative has none
+    //     (its spine comes from the narrative_analysis segments instead).
+    //   - monologue/segments: segmented_monologue_design_v1.json (ad),
+    //     story_segmented_tts_text_v1.json (story),
+    //     narrative_analysis_v1.json (narrative). All expose `.segments`.
     async function initStoryboardTimeline() {
         const ctrl = getTimelineController();
         if (!ctrl) return;
+
+        // Fetch the first candidate that returns valid JSON; null if none.
+        async function loadFirstJson(names) {
+            for (const name of names) {
+                try {
+                    const res = await fetch(`../projects/${taskId}/${name}`, { cache: 'no-store' });
+                    if (res && res.ok) {
+                        const json = await res.json();
+                        if (json && typeof json === 'object') return json;
+                    }
+                } catch (_e) { /* try next candidate */ }
+            }
+            return null;
+        }
+
         let storyboard = null;
         let monologue = null;
         try {
-            const [sbRes, moRes] = await Promise.all([
-                fetch(`../projects/${taskId}/storyboard_design_v1.json`, { cache: 'no-store' }).catch(() => null),
-                fetch(`../projects/${taskId}/segmented_monologue_design_v1.json`, { cache: 'no-store' }).catch(() => null),
+            [storyboard, monologue] = await Promise.all([
+                loadFirstJson(['storyboard_design_v1.json']),
+                loadFirstJson([
+                    'segmented_monologue_design_v1.json',
+                    'story_segmented_tts_text_v1.json',
+                    'narrative_analysis_v1.json',
+                ]),
             ]);
-            if (sbRes && sbRes.ok) storyboard = await sbRes.json();
-            if (moRes && moRes.ok) monologue = await moRes.json();
         } catch (e) {
             console.warn('Timeline sidecar load failed (non-fatal):', e);
         }

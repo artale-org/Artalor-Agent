@@ -87,7 +87,12 @@ export function extractFrames(storyboard) {
 }
 
 /**
- * Extract narration segments from a loaded monologue config.
+ * Extract narration segments from a loaded monologue config. Tolerates every
+ * shape produced by the three workflows: ad's segmented_monologue_design_v1
+ * (segments[].segment_text), story's story_segmented_tts_text_v1
+ * (segments[].segment_text) and narrative's narrative_analysis_v1
+ * (segments[].narration). All key their items under `.segments`; only the
+ * per-item narration field differs, which readSegmentNarration() normalizes.
  * @param {object|null} monologue
  * @returns {Array<object>}
  */
@@ -95,6 +100,19 @@ export function extractSegments(monologue) {
     if (!monologue || typeof monologue !== 'object') return [];
     const segs = monologue.segments;
     return Array.isArray(segs) ? segs : [];
+}
+
+/**
+ * Read the narration/subtitle text off a single segment object, tolerating the
+ * per-workflow field spelling: ad/story use `segment_text`, narrative uses
+ * `narration` (falling back to a card title/heading when neither is present).
+ * @param {object|null} seg
+ * @returns {string}
+ */
+export function readSegmentNarration(seg) {
+    if (!seg || typeof seg !== 'object') return '';
+    return seg.segment_text || seg.narration || seg.text ||
+        seg.card_title || seg.heading || '';
 }
 
 /**
@@ -163,7 +181,8 @@ export function buildTimelineModel(storyboard, monologue, defaultDuration = 3) {
             duration: dur,
             startTime,
             endTime: cursor,
-            narration: (seg && (seg.segment_text || '')) || '',
+            narration: readSegmentNarration(seg) ||
+                (isFrame ? '' : readSegmentNarration(item)),
         });
     });
 
@@ -341,15 +360,22 @@ export class StoryboardTimeline {
             const label = `Segment ${i + 1}${shot ? ', ' + shot : ''}, ${fmtDuration(seg.duration)}`;
             tile.setAttribute('aria-label', label);
 
-            const thumbSrc = this.taskId
-                ? `../projects/${this.taskId}/sub_video_${seg.subVideoIndex}/image_first_v1.png`
+            // Segment first-image thumbnail. The three workflows disagree on
+            // the on-disk name: ad/story write image_first_v1.png, narrative
+            // writes image_first.png. Try the versioned name first and fall
+            // back to the unversioned one via onerror before giving up.
+            const subDir = this.taskId
+                ? `../projects/${this.taskId}/sub_video_${seg.subVideoIndex}`
                 : '';
+            const thumbSrc = subDir ? `${subDir}/image_first_v1.png` : '';
+            const thumbAlt = subDir ? `${subDir}/image_first.png` : '';
 
             tile.innerHTML = `
                 <div class="tl-thumb">
                     ${thumbSrc
                         ? `<img src="${_escape(thumbSrc)}" alt="" loading="lazy"
-                              onerror="this.style.display='none';this.parentElement.classList.add('tl-thumb-missing')">`
+                              data-fallback="${_escape(thumbAlt)}"
+                              onerror="if(this.dataset.fallback){var f=this.dataset.fallback;this.dataset.fallback='';this.src=f;}else{this.style.display='none';this.parentElement.classList.add('tl-thumb-missing');}">`
                         : ''}
                     <span class="tl-pending" aria-hidden="true"><i class="fas fa-hourglass-half"></i></span>
                     <span class="tl-quality-dot tl-q-none" title="Not evaluated" aria-hidden="true"></span>
