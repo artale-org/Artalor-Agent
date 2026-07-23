@@ -577,6 +577,7 @@ def build_app(task_path: str = None, compile_graph: bool = True,
         segment_paths: List[Optional[str]] = []
         segment_durations: List[Optional[float]] = []
         effective_params: dict = {}
+        dvm = DataVersionManager(task_path)
 
         voiceover_generator._create_new_version = create_new_version
         for i, seg in enumerate(segments):
@@ -615,6 +616,10 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                     segment_paths.append(seg_path)
                     segment_durations.append(dur)
                     effective_params = model_params
+                    try:
+                        dvm.update_version([f'sub_video_{i}', 'voiceover'], seg_path)
+                    except Exception as e:
+                        print(f"⚠️ [segmented_tts] failed to register voiceover for segment {i}: {e}")
                     print(f"🎤 [segmented_tts] Segment {i}: {dur if dur else '?'}s")
                 else:
                     print(f"❌ [segmented_tts] Segment {i} TTS returned no file")
