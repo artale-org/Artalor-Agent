@@ -896,6 +896,7 @@ def generate_narrative():
     - target_duration: Target video duration in seconds (optional, default 120)
     - image_model: Image generation model (optional)
     - video_model: Video generation model (optional)
+    - audio_model: TTS / voice model (optional)
     - user_openai_api_key: User-provided OpenAI API key (optional)
     - user_replicate_api_token: User-provided Replicate API token (optional)
     """
@@ -911,6 +912,7 @@ def generate_narrative():
 
     image_model = _norm(request.form.get('image_model'))
     video_model = _norm(request.form.get('video_model'))
+    audio_model = _norm(request.form.get('audio_model')) or _norm(request.form.get('tts_model'))
     language = _norm(request.form.get('language')) or 'Chinese'
 
     # Narrative explainers are typically longer than ads/stories; allow up to 8 min.
@@ -945,7 +947,7 @@ def generate_narrative():
             with open(template_path, 'r') as f:
                 default_cfg = json.load(f) or {}
 
-        if image_model or video_model:
+        if image_model or video_model or audio_model:
             models_config_path = os.path.join(config_dir, 'models_config.json')
             models_config = {}
             if os.path.exists(models_config_path):
@@ -989,6 +991,14 @@ def generate_narrative():
                 params = get_model_default_params('video_generation', _base(video_model))
                 if params:
                     default_cfg['video_generation']['parameters'] = params
+
+            if audio_model:
+                default_cfg.setdefault('tts', {})
+                template_default_audio = default_cfg.get('tts', {}).get('model', '')
+                default_cfg['tts']['model'] = _canonical_with_template_default(audio_model, template_default_audio)
+                params = get_model_default_params('tts', _base(audio_model))
+                if params:
+                    default_cfg['tts']['parameters'] = params
 
         # Inject target_duration + language into the config.
         default_cfg.setdefault('global_settings', {})
@@ -1449,6 +1459,27 @@ def get_results(task_id):
 
     folder_structure = {}
 
+    def _order_structure(struct: dict) -> dict:
+        """Return the structure with sub_video_<n> groups ordered NUMERICALLY
+        (sub_video_0, 1, 2, ... 10, 11) instead of lexicographically
+        (0, 1, 10, 11, 2). Non-segment groups keep a stable position: final
+        videos first, then numeric sub_video groups, then everything else.
+        """
+        import re as _re
+
+        def _key(name: str):
+            m = _re.match(r'sub_video_(\d+)$', str(name))
+            if m:
+                return (1, int(m.group(1)), '')
+            if str(name).startswith('final'):
+                return (0, -1, str(name))
+            return (2, -1, str(name))
+
+        try:
+            return {k: struct[k] for k in sorted(struct.keys(), key=_key)}
+        except Exception:
+            return struct
+
     def _safe_load_json(path: str) -> dict:
         try:
             if path and os.path.exists(path):
@@ -1714,7 +1745,7 @@ def get_results(task_id):
                     print(f"Error scanning character_reference folder: {e}")
 
             return jsonify({
-                'structure': folder_structure,
+                'structure': _order_structure(folder_structure),
                 'is_showcase': is_showcase
             })
 
@@ -1778,7 +1809,7 @@ def get_results(task_id):
         return jsonify({'error': str(e)}), 500
 
     return jsonify({
-        'structure': folder_structure,
+        'structure': _order_structure(folder_structure),
         'is_showcase': is_showcase
     })
 
@@ -2979,6 +3010,13 @@ def get_models_config():
         if os.path.exists(story_template_path):
             with open(story_template_path, 'r') as f:
                 story_template = json.load(f)
+
+        # Load default models from narrative template
+        narrative_template_path = os.path.join(config_dir, 'narrative_workflow_config_template.json')
+        narrative_template = {}
+        if os.path.exists(narrative_template_path):
+            with open(narrative_template_path, 'r') as f:
+                narrative_template = json.load(f)
         
         # Load all available models
         models_path = os.path.join(config_dir, 'models_config.json')
@@ -2997,6 +3035,13 @@ def get_models_config():
             'image_generation': story_template.get('image_generation', {}).get('model', ''),
             'video_generation': story_template.get('video_generation', {}).get('model', ''),
         }
+
+        # Extract defaults for narrative workflow (image + video + tts/voice)
+        narrative_defaults = {
+            'image_generation': narrative_template.get('image_generation', {}).get('model', ''),
+            'video_generation': narrative_template.get('video_generation', {}).get('model', ''),
+            'tts': narrative_template.get('tts', {}).get('model', ''),
+        }
         
         # Extract available models by type
         available = {}
@@ -3008,6 +3053,7 @@ def get_models_config():
         return jsonify({
             'defaults': defaults,
             'story_defaults': story_defaults,
+            'narrative_defaults': narrative_defaults,
             'available': available
         })
         
