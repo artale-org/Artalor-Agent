@@ -515,10 +515,10 @@ def build_app(task_path: str = None, compile_graph: bool = True,
 
             if still:
                 try:
-                    dvm.update_data_version([f'sub_video_{i}', 'image_first'], still)
-                    dvm.update_data_version([f'sub_video_{i}', 'image_last'], still)
-                except Exception:
-                    pass
+                    dvm.update_version([f'sub_video_{i}', 'image_first'], still)
+                    dvm.update_version([f'sub_video_{i}', 'image_last'], still)
+                except Exception as e:
+                    print(f"⚠️ [visual_generation] failed to register image for segment {i}: {e}")
             segment_images.append(still)
 
             # Only t2v segments get a real generated clip; others rely on Ken Burns.
@@ -528,7 +528,7 @@ def build_app(task_path: str = None, compile_graph: bool = True,
                     seg.get('image_prompt') or seg.get('heading', ''), still, i, create_new_version)
                 if video_path:
                     try:
-                        dvm.update_data_version([f'sub_video_{i}', 'video'], video_path)
+                        dvm.update_version([f'sub_video_{i}', 'video'], video_path)
                     except Exception:
                         pass
             generated_videos.append(video_path)
