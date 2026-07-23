@@ -474,7 +474,7 @@ def generate_image(prompt: str, model='kling-v2', file_path=None, ref_image_path
                 file_path = os.path.join(path, filename)
 
             try:
-                data = requests.get(url).content
+                data = requests.get(url, timeout=(10, 300)).content
                 with open(file_path, "wb") as f:
                     f.write(data)
                 

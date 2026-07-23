@@ -22,6 +22,30 @@ from datetime import datetime
 import numpy as np
 from modules.infra import CircuitOpenError
 from modules.tools.reliability import run_replicate_prediction
+
+
+def _download_to_file(url: str, out_path: str, *, connect_timeout: float = 10.0,
+                      read_timeout: float = 120.0, retries: int = 3) -> str:
+    """Download a remote asset (e.g. Replicate output URL) to ``out_path`` with a
+    bounded HTTP timeout + retry.
+
+    A bare ``requests.get(url)`` has no timeout, so a hung upstream connection
+    blocks the whole workflow forever (observed as a narrative render stalling
+    after a TTS prediction succeeded but before the next segment started). The
+    finite timeout turns a hang into a retryable error.
+    """
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, timeout=(connect_timeout, read_timeout))
+            resp.raise_for_status()
+            with open(out_path, "wb") as f:
+                f.write(resp.content)
+            return out_path
+        except Exception as e:  # noqa: BLE001 - retry on any transport error
+            last_err = e
+            print(f"⚠️ [download] attempt {attempt}/{retries} failed for {url[:60]}...: {e}")
+    raise RuntimeError(f"Failed to download asset after {retries} attempts: {last_err}")
 from moviepy import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, concatenate_audioclips
 from moviepy.audio.AudioClip import AudioArrayClip
 
@@ -125,9 +149,7 @@ def replicate_tts(
     os.makedirs(output_dir, exist_ok=True)
     ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
     out_path = os.path.join(output_dir, f"tts_{ts}.mp3")
-    data = requests.get(url).content
-    with open(out_path, "wb") as f:
-        f.write(data)
+    _download_to_file(url, out_path)
     return out_path
 
 def replicate_bgm(prompt: str, duration_s: float = 20.0, model: str = "stability-ai/stable-audio-open-1.0", output_dir: str = "audios", *, max_retries=None, should_abort=None) -> str:
@@ -155,9 +177,7 @@ def replicate_bgm(prompt: str, duration_s: float = 20.0, model: str = "stability
     os.makedirs(output_dir, exist_ok=True)
     ts = datetime.utcnow().strftime("%Y%m%d%H%M%S")
     out_path = os.path.join(output_dir, f"bgm_{ts}.mp3")
-    data = requests.get(url).content
-    with open(out_path, "wb") as f:
-        f.write(data)
+    _download_to_file(url, out_path)
     return out_path
 
 # --- Added: Simple editing utility to mux video + narration + bgm ---

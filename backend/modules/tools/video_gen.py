@@ -484,7 +484,7 @@ def generate_video(prompt, start_image_path, end_image_path, model='kwaivgi/klin
             filename = f"video_{ts}.mp4"
             file_path = os.path.join(path, filename)
 
-        data = requests.get(url).content
+        data = requests.get(url, timeout=(10, 300)).content
         with open(file_path, "wb") as f:
             f.write(data)
 
