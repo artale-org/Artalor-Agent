@@ -1,0 +1,64 @@
+{
+  "description": "Narrative (explainer) video workflow configuration template - optional at runtime",
+  "version": "1.0",
+  "image_generation": {
+    "model": "google/nano-banana-pro",
+    "parameters": {
+      "aspect_ratio": "16:9",
+      "output_format": "png"
+    }
+  },
+  "video_generation": {
+    "model": "lucataco/wan-2.2-first-last-frame:003fd8a38ff17cb6022c3117bb90f7403cb632062ba2b098710738d116847d57",
+    "parameters": {
+      "duration": 6
+    }
+  },
+  "tts": {
+    "model": "minimax/speech-02-hd",
+    "parameters": {
+      "voice_id": "Wise_Woman",
+      "speed": 1,
+      "volume": 1,
+      "language_boost": "Chinese"
+    }
+  },
+  "video_editor": {
+    "tool": "VideoEditNode",
+    "parameters": {
+      "video_volume": 0.0,
+      "narration_volume": 1.0,
+      "normalize": true,
+      "fade_duration": 0.4,
+      "subtitle_enable": true,
+      "ken_burns_enable": true,
+      "ken_burns_zoom": 0.1,
+      "intro_card_enable": false,
+      "outro_card_enable": false
+    }
+  },
+  "critic": {
+    "max_regenerate": 1
+  },
+  "narrative_settings": {
+    "min_segments": 6,
+    "max_segments": 20,
+    "max_t2v": 2,
+    "info_card_still_duration": 6.0,
+    "language": "Chinese"
+  },
+  "global_settings": {
+    "use_seed_for_reproducibility": false,
+    "global_seed": null,
+    "max_retries": 3,
+    "target_duration": 120,
+    "language": "Chinese"
+  },
+  "notes": {
+    "usage": "Copy this file and modify parameters, then pass via --config when running the narrative workflow.",
+    "example": "python narrative_workflow_langgraph.py --config my_config.json --text-file article.txt --task-path task_data/my_narrative --language Chinese --target-duration 120",
+    "strategy": "Default strategy prefers info_card + ken_burns_image visuals; t2v is capped (narrative_settings.max_t2v) for cost control. Segments beyond the target duration are covered by more, shorter segments rather than dropping source content.",
+    "subtitles": "subtitle_enable is on by default — burned-in captions are especially valuable for a factual explainer.",
+    "audio": "video_volume defaults to 0 (the visuals are cards/stills with no meaningful native audio); the narration track carries the video."
+  }
+}
