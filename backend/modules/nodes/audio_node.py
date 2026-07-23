@@ -621,7 +621,10 @@ class VideoEditNode(ToolNode):
                     m = re.search(r"(\d+(?:\.\d+)?)", str(raw))
                     if m:
                         val = float(m.group(1))
-                        if 0.3 <= val <= 30.0:
+                        # Upper bound is generous for narrative segments, whose
+                        # stills hold for a whole spoken passage (tens of
+                        # seconds), not just short ad/story clips.
+                        if 0.3 <= val <= 600.0:
                             return val
         except Exception:
             pass

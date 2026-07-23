@@ -549,29 +549,54 @@ class NarrativeAnalyzer:
         parts = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
         return [p.strip() for p in parts if p and p.strip()]
 
+    #: Target characters of source per verbatim segment. Smaller -> more, shorter
+    #: segments (each visual holds ~15-25s) for better pacing; larger -> fewer,
+    #: longer holds. ~180 CJK chars ≈ ~20-30s of speech.
+    verbatim_chars_per_segment = 180
+
     @classmethod
     def _enforce_verbatim_narration(cls, source_text: str, segments: list, max_segments: int) -> list:
         """Overwrite each segment's narration with the corresponding source chunk.
 
-        Splits the (cleaned) source into ``len(segments)`` roughly equal chunks by
-        sentences, in order, so every sentence of the source is spoken. Keeps the
-        LLM-chosen heading / visual_type / info_card_spec for each segment.
+        Splits the (cleaned) source into sentence-aligned chunks sized by
+        :attr:`verbatim_chars_per_segment` (NOT by the LLM's segment count, so
+        each visual holds a reasonable ~20s rather than a 60s+ monologue), in
+        order, so every sentence of the source is spoken. Reuses the LLM-chosen
+        heading / visual_type / info_card_spec, cycling them across chunks.
         """
         clean = cls._clean_source_for_reading(source_text)
         sents = cls._split_sentences(clean)
         if not sents:
             return segments
-        n = max(1, min(len(segments) or 1, max_segments, len(sents)))
-        # distribute sentences across n chunks as evenly as possible, in order
-        import math
-        per = math.ceil(len(sents) / n)
-        chunks = ["".join(sents[i:i + per]) for i in range(0, len(sents), per)]
+
+        # Greedily pack sentences into chunks up to ~verbatim_chars_per_segment,
+        # never splitting a sentence, bounded by max_segments.
+        target = max(60, int(cls.verbatim_chars_per_segment))
+        chunks: list = []
+        cur = ""
+        for s in sents:
+            if cur and len(cur) + len(s) > target:
+                chunks.append(cur)
+                cur = s
+            else:
+                cur += s
+        if cur.strip():
+            chunks.append(cur)
+        # If we exceeded max_segments, merge tail chunks so the cap holds while
+        # still covering all text.
+        if len(chunks) > max_segments:
+            merged = chunks[:max_segments - 1]
+            merged.append("".join(chunks[max_segments - 1:]))
+            chunks = merged
         chunks = [c for c in chunks if c.strip()]
         n = len(chunks)
 
         out = []
         for i in range(n):
-            base = dict(segments[i]) if i < len(segments) and isinstance(segments[i], dict) else {}
+            # Reuse the LLM's per-segment visual choices, cycling if there are
+            # more chunks than the LLM produced.
+            src_seg = segments[i % len(segments)] if segments else {}
+            base = dict(src_seg) if isinstance(src_seg, dict) else {}
             base["segment_index"] = i
             base["narration"] = chunks[i]           # <-- verbatim source chunk
             base.setdefault("heading", "")

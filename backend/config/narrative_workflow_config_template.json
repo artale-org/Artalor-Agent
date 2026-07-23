@@ -42,7 +42,7 @@
   },
   "narrative_settings": {
     "min_segments": 6,
-    "max_segments": 20,
+    "max_segments": 40,
     "max_t2v": 2,
     "info_card_still_duration": 6.0,
     "language": "Chinese",
