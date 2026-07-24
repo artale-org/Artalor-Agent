@@ -952,45 +952,132 @@ def build_card_clip(
         return None
 
 
-def _wrap_caption_text(text: str, font, max_width: int) -> str:
+def _is_cjk_char(ch: str) -> bool:
+    """True for characters that may be broken between (CJK ideographs, kana,
+    Hangul, and CJK punctuation). These have no spaces, so wrapping must be
+    allowed *between any two* of them — treating a whole CJK run as one atomic
+    "word" (as a naive space-split does for mixed CJK+Latin lines) makes long
+    runs overflow ``max_width`` and get clipped at the frame edges.
+    """
+    o = ord(ch)
+    return (
+        0x1100 <= o <= 0x11FF          # Hangul Jamo
+        or 0x2E80 <= o <= 0x2EFF       # CJK Radicals Supplement
+        or 0x3000 <= o <= 0x303F       # CJK Symbols & Punctuation
+        or 0x3040 <= o <= 0x30FF       # Hiragana + Katakana
+        or 0x3400 <= o <= 0x4DBF       # CJK Ext A
+        or 0x4E00 <= o <= 0x9FFF       # CJK Unified Ideographs
+        or 0xAC00 <= o <= 0xD7AF       # Hangul Syllables
+        or 0xF900 <= o <= 0xFAFF       # CJK Compatibility Ideographs
+        or 0xFF00 <= o <= 0xFFEF       # Fullwidth forms
+    )
+
+
+def _tokenize_caption(raw_line: str) -> list:
+    """Split ``raw_line`` into wrap "atoms": each CJK char (and its trailing
+    space, if any) is its own atom, while consecutive Latin/other characters are
+    grouped into whitespace-delimited words. This lets a mixed CJK+Latin line
+    (e.g. narration with occasional English terms) break *between CJK chars* even
+    though the line also contains spaces — the previous naive space-split turned
+    a long spaceless CJK run into a single unbreakable token that overflowed the
+    box and was clipped left/right.
+    """
+    atoms = []
+    buf = ""  # accumulates a run of non-CJK, non-space characters (a Latin word)
+    for ch in raw_line:
+        if ch == " ":
+            if buf:
+                atoms.append(buf)
+                buf = ""
+            # a standalone space just separates words; represented implicitly
+            # by re-joining with a single space when packing Latin runs.
+            atoms.append(" ")
+        elif _is_cjk_char(ch):
+            if buf:
+                atoms.append(buf)
+                buf = ""
+            atoms.append(ch)
+        else:
+            buf += ch
+    if buf:
+        atoms.append(buf)
+    return atoms
+
+
+def _wrap_caption_text(text: str, font, max_width: int, stroke_width: int = 0) -> str:
     """Word/character wrap ``text`` so each rendered line fits within ``max_width``.
 
     Uses the actual PIL font metrics so CJK (no spaces) and Latin (spaces) both
     wrap correctly — moviepy's own ``method='caption'`` wrapping can under-wrap
-    long CJK runs, leaving text overflowing the frame width. We greedily pack
-    characters/words up to ``max_width`` px. Best-effort: on any error we return
-    the original text unchanged (caller still renders something).
+    long CJK runs, leaving text overflowing the frame width. We tokenize into
+    CJK-aware atoms (see :func:`_tokenize_caption`) and greedily pack them up to
+    ``max_width`` px; any single atom that still exceeds ``max_width`` (e.g. a
+    very long unbreakable Latin token) is hard-broken character-by-character so
+    no line can ever be wider than the box. ``stroke_width`` MUST match what the
+    renderer draws with — otherwise the measured width under-counts the stroke's
+    outline and a line can end up a few px wider than the box (clipped at the
+    edges). Best-effort: on any error we return the original text unchanged
+    (caller still renders something).
     """
     try:
         from PIL import ImageDraw, Image as _PILImage
 
         probe = ImageDraw.Draw(_PILImage.new("RGB", (8, 8)))
+        sw = max(0, int(stroke_width or 0))
 
         def _w(s: str) -> int:
             try:
-                bb = probe.textbbox((0, 0), s, font=font)
+                bb = probe.textbbox((0, 0), s, font=font, stroke_width=sw)
                 return bb[2] - bb[0]
             except Exception:
                 return len(s) * (getattr(font, "size", 12))
+
+        max_width = max(1, int(max_width))
+
+        def _hard_break(token: str, prefix: str) -> list:
+            """Char-by-char break an over-wide ``token`` (appending to any text
+            already on the current line, ``prefix``). Returns the list of
+            completed lines; the last element is the still-open remainder."""
+            out = []
+            cur = prefix
+            for ch in token:
+                candidate = cur + ch
+                if cur and _w(candidate) > max_width:
+                    out.append(cur)
+                    cur = ch
+                else:
+                    cur = candidate
+            out.append(cur)
+            return out
 
         lines = []
         for raw_line in str(text).replace("\r", "").split("\n"):
             if raw_line.strip() == "":
                 lines.append("")
                 continue
-            has_spaces = " " in raw_line
-            units = raw_line.split(" ") if has_spaces else list(raw_line)
-            sep = " " if has_spaces else ""
             cur = ""
-            for u in units:
-                candidate = (cur + sep + u) if cur else u
+            for atom in _tokenize_caption(raw_line):
+                if atom == " ":
+                    # Collapse leading spaces; otherwise keep a single space when
+                    # it still fits (trailing spaces are trimmed at line breaks).
+                    if cur and _w(cur + " ") <= max_width:
+                        cur = cur + " "
+                    continue
+                candidate = cur + atom
                 if cur and _w(candidate) > max_width:
-                    lines.append(cur)
-                    cur = u
+                    lines.append(cur.rstrip())
+                    cur = ""
+                    candidate = atom
+                if _w(candidate) > max_width:
+                    # A single atom wider than the box (long Latin run / huge
+                    # glyph): hard-break it so nothing overflows the frame.
+                    broken = _hard_break(atom, cur)
+                    lines.extend(b.rstrip() for b in broken[:-1])
+                    cur = broken[-1]
                 else:
                     cur = candidate
-            if cur:
-                lines.append(cur)
+            if cur.strip() != "":
+                lines.append(cur.rstrip())
         return "\n".join(lines) if lines else str(text)
     except Exception:
         return str(text)
@@ -1027,7 +1114,7 @@ def _render_caption_image(
         pad = int(pad)
 
         inner_w = max(10, int(box_width) - 2 * pad)
-        wrapped = _wrap_caption_text(text, font, inner_w)
+        wrapped = _wrap_caption_text(text, font, inner_w, stroke_width=stroke_width)
         lines = wrapped.split("\n")
 
         probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
@@ -1064,7 +1151,7 @@ def _render_caption_image(
                 lw = bb[2] - bb[0]
             except Exception:
                 lw = len(ln) * int(font_size)
-            x = (box_w - lw) // 2
+            x = max(0, (box_w - lw) // 2)
             draw.text(
                 (x, y), ln, font=font, fill=(255, 255, 255, 255),
                 stroke_width=stroke_width, stroke_fill=(0, 0, 0, 255),
