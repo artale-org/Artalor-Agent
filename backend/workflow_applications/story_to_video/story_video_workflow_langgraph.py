@@ -252,6 +252,52 @@ def _concatenate_audio_segments(
             clip.close()
 
 
+def _compute_story_segment_slot_durations(
+    segment_durations: list,
+    video_durations: Optional[list] = None,
+    fallback_slot: float = 5.0,
+    min_slot: float = 2.0,
+    tail_guard: float = 1.0,
+) -> list:
+    """Per-segment visual/audio slot seconds, mirroring the narrative workflow.
+
+    The persisted ``segment_slot_durations`` drives the frontend Storyboard
+    Timeline (one tile per board). Previously story stored the SAME measured
+    video-clip length for every segment (the t2v model emits fixed-length
+    clips), so all boards showed an identical duration even though each
+    segment's narration length differs. This mirrors narrative's
+    ``node_segmented_tts`` / ``node_edit`` logic: each slot tracks that
+    segment's REAL TTS length, plus the crossfade the mux applies (``+ fade``
+    for every segment) and a tail guard on the last segment so its tail is
+    never clipped. Segments with no narration fall back to the measured video
+    clip length (or ``fallback_slot``). The ``fade`` is resolved through the
+    same shared resolver the mux uses so both sides agree exactly.
+    """
+    try:
+        from modules.tools.audio_gen import resolve_transition_duration
+        fade = resolve_transition_duration(None)
+    except Exception:
+        fade = 0.4
+
+    n = len(segment_durations)
+    slots: list = []
+    for i in range(n):
+        tts = segment_durations[i] if i < len(segment_durations) else None
+        dur: Optional[float]
+        if tts and tts > 0:
+            dur = max(float(min_slot), float(tts))
+        else:
+            vd = None
+            if isinstance(video_durations, list) and i < len(video_durations):
+                vd = video_durations[i]
+            dur = float(vd) if vd and vd > 0 else float(fallback_slot)
+        dur += fade  # offset the crossfade overlap the mux applies between clips
+        if i == n - 1:
+            dur += tail_guard  # guarantee the last segment's tail is not clipped
+        slots.append(round(float(dur), 2))
+    return slots
+
+
 # Define WorkflowState schema for LangGraph
 class WorkflowState(TypedDict, total=False):
     """State schema for story video creation workflow
@@ -985,6 +1031,15 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
                     voiceover_path,
                     slot_durations=video_durations,
                 )
+                # Per-segment slot durations for the frontend Storyboard Timeline.
+                # Each board tracks its OWN narration length (+ crossfade/tail
+                # compensation), mirroring the narrative workflow — NOT a single
+                # constant video-clip length reused for every board (which made
+                # every timeline tile show an identical duration).
+                segment_slot_durations = _compute_story_segment_slot_durations(
+                    segment_durations,
+                    video_durations=video_durations,
+                )
                 effective_voice = (
                     effective_params.get('voice_id')
                     or effective_params.get('voice')
@@ -1000,7 +1055,7 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
                     'segment_count': len(segment_paths),
                     'segment_paths': segment_paths,
                     'segment_durations': segment_durations,
-                    'segment_slot_durations': video_durations,
+                    'segment_slot_durations': segment_slot_durations,
                     'duration': merged_duration,
                     'source_mode': 'story_segmented_voiceover',
                     **{

@@ -138,6 +138,99 @@ def replace_value(left: Any, right: Any) -> Any:
     return right if right is not None else left
 
 
+def _measure_audio_duration(path: str) -> Optional[float]:
+    """Return the audio duration in seconds, or ``None`` if unmeasurable."""
+    if not path or not os.path.exists(path):
+        return None
+    clip = None
+    try:
+        from moviepy import AudioFileClip
+        clip = AudioFileClip(path)
+        return float(clip.duration) if clip.duration is not None else None
+    except Exception:
+        return None
+    finally:
+        if clip is not None:
+            try:
+                clip.close()
+            except Exception:
+                pass
+
+
+def _compute_ad_segment_slot_durations(
+    voiceover_durations: list,
+    fallback_slot: float = 3.0,
+    min_slot: float = 1.0,
+    tail_guard: float = 1.0,
+) -> list:
+    """Per-segment visual/audio slot seconds for the frontend Storyboard Timeline.
+
+    Previously the ad workflow had NO top-level ``segment_slot_durations`` file,
+    so the timeline fell back to the storyboard ``frame.duration`` — which the
+    designer emits as a single constant (e.g. ``3.0s``) for every board. That
+    made every timeline tile show an identical duration even though each
+    segment's narration length differs. This mirrors the story/narrative fix:
+    each slot tracks that segment's REAL voiceover length, plus the crossfade
+    the mux applies (``+ fade`` for every segment) and a tail guard on the last
+    segment so its tail is never clipped. The ``fade`` is resolved through the
+    same shared resolver the mux uses so both sides agree exactly.
+    """
+    try:
+        from modules.tools.audio_gen import resolve_transition_duration
+        fade = resolve_transition_duration(None)
+    except Exception:
+        fade = 0.4
+
+    n = len(voiceover_durations)
+    slots: list = []
+    for i in range(n):
+        vo = voiceover_durations[i] if i < len(voiceover_durations) else None
+        if vo and vo > 0:
+            dur = max(float(min_slot), float(vo))
+        else:
+            dur = float(fallback_slot)
+        dur += fade  # offset the crossfade overlap the mux applies between clips
+        if i == n - 1:
+            dur += tail_guard  # guarantee the last segment's tail is not clipped
+        slots.append(round(float(dur), 2))
+    return slots
+
+
+def _persist_ad_voiceover_slot_metadata(task_path: str, voiceover_paths: list) -> Optional[list]:
+    """Write ``audios/voiceover_v1.json`` with per-segment ``segment_slot_durations``.
+
+    The frontend Storyboard Timeline reads ``audios/voiceover_v1.json``'s
+    ``segment_slot_durations`` (one entry per board) to size each tile. The ad
+    workflow keeps per-segment voiceovers under ``sub_video_i/`` but never wrote
+    this merged sidecar, so the timeline fell back to a constant storyboard
+    duration. This computes real per-segment slots from the measured voiceover
+    mp3s and persists them. Fail-safe: never raises (returns ``None`` on error).
+    """
+    try:
+        valid_paths = [p for p in (voiceover_paths or []) if isinstance(p, str) and os.path.exists(p)]
+        if not valid_paths:
+            return None
+        seg_durations = [_measure_audio_duration(p) for p in valid_paths]
+        slot_durations = _compute_ad_segment_slot_durations(seg_durations)
+        audios_dir = os.path.join(task_path, 'audios')
+        os.makedirs(audios_dir, exist_ok=True)
+        out_path = os.path.join(audios_dir, 'voiceover_v1.json')
+        payload = {
+            'segment_count': len(valid_paths),
+            'segment_paths': valid_paths,
+            'segment_durations': seg_durations,
+            'segment_slot_durations': slot_durations,
+            'source_mode': 'ad_segmented_voiceover',
+        }
+        with open(out_path, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        print(f"⏱️ [ad_edit] Persisted per-segment slot durations -> {out_path}: {slot_durations}")
+        return slot_durations
+    except Exception as e:
+        print(f"⚠️ [ad_edit] Failed to persist voiceover slot metadata (non-fatal): {e}")
+        return None
+
+
 # Define WorkflowState schema for LangGraph with Annotated types
 # This is required to handle conditional routing with dict state type
 class WorkflowState(TypedDict, total=False):
@@ -973,6 +1066,14 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
                  state_with_options['segmented_voiceover_paths'] = valid_vos
             if bgm_p:
                  state_with_options['bgm_path'] = bgm_p
+
+            # Persist per-segment slot durations for the frontend Storyboard
+            # Timeline. Each board tracks its OWN narration length (+ crossfade/
+            # tail compensation) instead of a single constant storyboard
+            # frame.duration reused for every board. Written to
+            # audios/voiceover_v1.json (the file the timeline reads). Non-fatal.
+            if valid_vos:
+                _persist_ad_voiceover_slot_metadata(task_path, valid_vos)
                  
         except Exception as e:
             print(f"⚠️ Failed to load assets from version manager: {e}")
