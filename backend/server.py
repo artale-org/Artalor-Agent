@@ -3082,7 +3082,7 @@ def get_models_config():
         "defaults": {
             "image_generation": "google/nano-banana-pro",
             "video_generation": "lucataco/wan-2.2-first-last-frame:...",
-            "tts": "minimax/speech-02-hd"
+            "tts": "minimax/speech-2.8-hd"
         },
         "available": {
             "image_generation": ["model1", "model2", ...],

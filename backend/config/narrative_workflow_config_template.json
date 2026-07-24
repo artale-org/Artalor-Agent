@@ -15,7 +15,7 @@
     }
   },
   "tts": {
-    "model": "minimax/speech-02-hd",
+    "model": "minimax/speech-2.8-hd",
     "parameters": {
       "voice_id": "Wise_Woman",
       "speed": 1.15,

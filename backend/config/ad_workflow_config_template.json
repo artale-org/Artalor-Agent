@@ -13,7 +13,7 @@
     "parameters": {}
   },
   "tts": {
-    "model": "minimax/speech-02-hd",
+    "model": "minimax/speech-2.8-hd",
     "parameters": {
       "bitrate": 128000,
       "channel": "mono",
@@ -48,8 +48,8 @@
     "parameters": {
       "video_volume": 0.35,
       "video_volumes": null,
-      "narration_volume": 0.60,
-      "bgm_volume": 0.90,
+      "narration_volume": 0.6,
+      "bgm_volume": 0.9,
       "normalize": true,
       "fade_duration": 0.5,
       "transition_duration": 0.4

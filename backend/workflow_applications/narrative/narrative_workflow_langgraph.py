@@ -343,7 +343,7 @@ def build_app(task_path: str = None, compile_graph: bool = True,
     video_generator.configure(default_model=video_gen_config.get(
         'model', 'lucataco/wan-2.2-first-last-frame'))
     voiceover_generator.configure(
-        default_model=tts_config.get('model', 'minimax/speech-02-hd'),
+        default_model=tts_config.get('model', 'minimax/speech-2.8-hd'),
         voice=tts_config.get('parameters', {}).get('voice_id'),
     )
 

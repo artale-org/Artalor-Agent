@@ -605,7 +605,7 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
     image_generator.configure(default_model=image_gen_config.get('model', 'bytedance/seedream-4.5'))
     # video_generator.configure(default_model=video_gen_config.get('model', 'lucataco/wan-2.2-first-last-frame:003fd8a38ff17cb6022c3117bb90f7403cb632062ba2b098710738d116847d57'))
     video_generator.configure(default_model=video_gen_config.get('model', 'google/veo-3.1-fast'))
-    voiceover_generator.configure(default_model=tts_config.get('model', 'minimax/speech-02-hd'), voice=tts_config.get('parameters', {}).get('voice_id'))
+    voiceover_generator.configure(default_model=tts_config.get('model', 'minimax/speech-2.8-hd'), voice=tts_config.get('parameters', {}).get('voice_id'))
 
     # Node wrappers for LangGraph
     def _generate_story_segment_voiceovers(

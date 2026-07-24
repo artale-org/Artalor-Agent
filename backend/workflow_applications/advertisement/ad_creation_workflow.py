@@ -88,8 +88,8 @@ class AdCreationWorkflow:
         self.image_generator.configure(default_model='google/nano-banana')  # Switch back to DALL-E due to Kling quota limits
         self.video_generator.configure(default_model='lucataco/wan-2.2-first-last-frame:003fd8a38ff17cb6022c3117bb90f7403cb632062ba2b098710738d116847d57')
         # self.video_generator.configure(default_model='google/veo-3-fast')
-        self.voiceover_generator.configure(default_model='minimax/speech-02-hd')
-        self.segmented_voiceover_generator.configure(default_model='minimax/speech-02-hd')
+        self.voiceover_generator.configure(default_model='minimax/speech-2.8-hd')
+        self.segmented_voiceover_generator.configure(default_model='minimax/speech-2.8-hd')
         self.bgm_generator.configure(default_model='meta/musicgen:671ac645ce5e552cc63a54a2bbff63fcf798043055d2dac5fc9e36a837eedcfb', default_duration=20.0)
         # self.video_generator.configure(default_model='google/veo-3-fast')
     

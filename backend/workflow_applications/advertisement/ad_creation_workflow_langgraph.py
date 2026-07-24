@@ -614,8 +614,8 @@ def build_app(task_path: str = None, compile_graph: bool = True, workflow_config
     
     image_generator.configure(default_model=image_gen_config.get('model', 'google/nano-banana'))
     video_generator.configure(default_model=video_gen_config.get('model', 'lucataco/wan-2.2-first-last-frame:003fd8a38ff17cb6022c3117bb90f7403cb632062ba2b098710738d116847d57'))
-    voiceover_generator.configure(default_model=tts_config.get('model', 'minimax/speech-02-hd'))
-    segmented_voiceover_generator.configure(default_model=tts_config.get('model', 'minimax/speech-02-hd'))
+    voiceover_generator.configure(default_model=tts_config.get('model', 'minimax/speech-2.8-hd'))
+    segmented_voiceover_generator.configure(default_model=tts_config.get('model', 'minimax/speech-2.8-hd'))
     bgm_generator.configure(default_model=bgm_config.get('model', 'meta/musicgen:671ac645ce5e552cc63a54a2bbff63fcf798043055d2dac5fc9e36a837eedcfb'), default_duration=20.0)
     
     # Extract video model's duration parameter from config
