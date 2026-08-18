@@ -1,0 +1,9 @@
+{
+  "sub_video_0": {
+    "image_first": {"curr_version": null, "historical_version": [null]},
+    "image_last": {"curr_version": null, "historical_version": []},
+    "video": {"curr_version": null, "historical_version": []}
+  },
+  "bgm": {"curr_version": null, "historical_version": []},
+  "final_video": {"curr_version": null, "historical_version": []}
+}

@@ -1,0 +1,1 @@
+Synthetic narrative fixture with null and absent asset versions.

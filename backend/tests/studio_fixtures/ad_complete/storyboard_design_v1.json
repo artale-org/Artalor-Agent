@@ -1,0 +1,33 @@
+{
+  "total_frames": 2,
+  "total_duration": "10s",
+  "visual_theme": "Synthetic offline fixture",
+  "storyboard_frames": [
+    {
+      "frame_id": 1,
+      "scene_type": "opening",
+      "scene_summary": "Lamp on a dark desk",
+      "shot_type": "wide",
+      "duration": "4.5s",
+      "first_image_description": "An unlit lamp",
+      "last_image_description": "The lamp begins to glow",
+      "video_description": "Slow push toward the lamp",
+      "camera_movement": "push",
+      "text_overlay": "Find your light",
+      "transition": "cut"
+    },
+    {
+      "frame_id": 2,
+      "scene_type": "ending",
+      "scene_summary": "Warm room reveal",
+      "shot_type": "medium",
+      "duration": "5.5 seconds",
+      "first_image_description": "The glowing lamp",
+      "last_image_description": "Product lockup",
+      "video_description": "Orbit the illuminated desk",
+      "camera_movement": "orbit",
+      "text_overlay": "Offline Lamp",
+      "transition": "fade"
+    }
+  ]
+}

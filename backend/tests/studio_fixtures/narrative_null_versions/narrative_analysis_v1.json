@@ -1,0 +1,21 @@
+{
+  "title": "Offline Narrative",
+  "summary": "Importer edge cases without provider calls",
+  "language": "English",
+  "segments": [
+    {
+      "segment_index": 0,
+      "heading": "Null versions",
+      "narration": "The first segment has no playable media.",
+      "visual_type": "ken_burns_image",
+      "image_prompt": "A purely synthetic fixture"
+    },
+    {
+      "segment_index": 1,
+      "heading": "Missing directory",
+      "narration": "The second segment has no sub_video directory.",
+      "visual_type": "info_card",
+      "info_card_spec": {"type": "title", "title": "No asset"}
+    }
+  ]
+}

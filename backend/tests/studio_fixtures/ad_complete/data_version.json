@@ -1,0 +1,33 @@
+{
+  "sub_video_0": {
+    "image_first": {
+      "curr_version": "/opt/legacy/task_data/ad_complete/sub_video_0/image_first_v2.png",
+      "historical_version": [
+        "/opt/legacy/task_data/ad_complete/sub_video_0/image_first_v1.png",
+        "/opt/legacy/task_data/ad_complete/sub_video_0/image_first_v2.png"
+      ]
+    },
+    "image_last": {"curr_version": null, "historical_version": []},
+    "video": {
+      "curr_version": "/opt/legacy/task_data/ad_complete/sub_video_0/video_v2.mp4",
+      "historical_version": [
+        "/opt/legacy/task_data/ad_complete/sub_video_0/video_v1.mp4",
+        "/opt/legacy/task_data/ad_complete/sub_video_0/video_v2.mp4"
+      ]
+    }
+  },
+  "sub_video_1": {
+    "image_first": {
+      "curr_version": "sub_video_1/image_first_v1.png",
+      "historical_version": ["sub_video_1/image_first_v1.png"]
+    },
+    "video": {
+      "curr_version": "sub_video_1/video_v1.mp4",
+      "historical_version": ["sub_video_1/video_v1.mp4"]
+    }
+  },
+  "final_video": {
+    "curr_version": "final_videos/final_complete_video_v1.mp4",
+    "historical_version": ["final_videos/final_complete_video_v1.mp4"]
+  }
+}

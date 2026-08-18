@@ -1,0 +1,5 @@
+{
+  "workflow_type": "advertisement",
+  "global_settings": {"aspect_ratio": "16:9", "language": "English"},
+  "video_generation": {"duration": 5}
+}

@@ -1,0 +1,63 @@
+"""Smoke tests proving Studio v2 does not regress legacy read routes."""
+from __future__ import annotations
+
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).with_name("studio_fixtures")
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+
+@pytest.fixture
+def legacy_client(tmp_path):
+    import server
+
+    task_id = "ad_creation_langgraph_studio_fixture"
+    shutil.copytree(FIXTURES / "ad_complete", tmp_path / task_id)
+    server.app.config.update(TESTING=True, UPLOAD_FOLDER=str(tmp_path))
+    yield server.app.test_client(), task_id
+
+
+def test_legacy_routes_remain_registered():
+    import server
+
+    rules = {rule.rule for rule in server.app.url_map.iter_rules()}
+    for expected in ("/", "/api/projects", "/api/status/<task_id>", "/api/results/<task_id>", "/projects/<path:path>"):
+        assert expected in rules
+    assert "/api/studio/projects/<task_id>/snapshot" in rules
+    assert "/api/studio/projects/<task_id>/commands" in rules
+
+
+def test_legacy_project_listing_status_results_and_media_read(legacy_client):
+    client, task_id = legacy_client
+
+    listing = client.get("/api/projects")
+    assert listing.status_code == 200
+    projects = listing.get_json()["projects"]
+    assert [project["id"] for project in projects] == [task_id]
+    assert projects[0]["workflow_type"] == "ad"
+
+    status = client.get(f"/api/status/{task_id}")
+    assert status.status_code in {200, 202}
+    assert status.get_json()["status"] in {"complete", "pending"}
+
+    results = client.get(f"/api/results/{task_id}")
+    assert results.status_code == 200
+    payload = results.get_json()
+    assert isinstance(payload, dict)
+    assert "sub_video_0" in payload["structure"]
+
+    media = client.get(f"/projects/{task_id}/sub_video_0/video_v1.mp4")
+    assert media.status_code == 200
+    assert media.data == b"synthetic-mp4-v1\n"
+
+
+def test_legacy_unknown_result_stays_404(legacy_client):
+    client, _ = legacy_client
+    response = client.get("/api/results/not-a-real-task")
+    assert response.status_code == 404
