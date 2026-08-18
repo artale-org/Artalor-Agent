@@ -1,7 +1,7 @@
 const TERMINAL_PROGRESS = new Set(['complete', 'completed', 'success', 'succeeded', 'error', 'failed', 'stopped', 'cancelled', 'canceled', 'not_found']);
 const WORKSPACES = ['board', 'stage', 'compose'];
 const FEATURE_PATHS = {
-  board: './features/board/index.js',
+  board: './features/canvas/index.js',
   stage: './features/stage/index.js',
   compose: './features/compose/index.js',
   copilot: './features/copilot/index.js',
