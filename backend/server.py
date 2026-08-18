@@ -17,6 +17,8 @@ import threading
 import signal
 from flask import Flask, request, jsonify, send_from_directory
 from werkzeug.utils import secure_filename
+
+from studio import create_studio_blueprint
 from datetime import datetime, UTC
 from dotenv import load_dotenv
 
@@ -58,6 +60,7 @@ ALLOWED_EXTENSIONS = {
 }
 
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.register_blueprint(create_studio_blueprint(UPLOAD_FOLDER))
 
 if not os.path.exists(UPLOAD_FOLDER):
     os.makedirs(UPLOAD_FOLDER)
