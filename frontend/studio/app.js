@@ -21,11 +21,17 @@ const SHELL_IDS = {
   jobs: ['studio-jobs', 'jobs-mount'],
   loading: ['studio-loading'], empty: ['studio-empty'], error: ['studio-error', 'error-mount'], toast: ['studio-toast', 'toast-mount'],
 };
-const WORKSPACE_ROOTS = { board: ['workspace-board', 'board-panel'], stage: ['workspace-stage', 'stage-panel'], compose: ['workspace-compose', 'compose-panel'] };
+const WORKSPACE_ROOTS = { board: ['board-panel', 'workspace-board'], stage: ['stage-panel', 'workspace-stage'], compose: ['compose-panel', 'workspace-compose'] };
 
 const byId = id => document.getElementById(id);
 const firstNode = ids => (Array.isArray(ids) ? ids : [ids]).map(byId).find(Boolean) ?? null;
 const shellNode = name => firstNode(SHELL_IDS[name] ?? name);
+const workspaceNodes = workspace => {
+  const candidates = (WORKSPACE_ROOTS[workspace] ?? []).map(byId).filter(Boolean);
+  const mount = firstNode(ROOT_IDS[workspace]);
+  const panel = mount?.closest?.('.workspace-panel, [role="tabpanel"]');
+  return [...new Set([...candidates, panel, mount].filter(Boolean))];
+};
 const asList = value => Array.isArray(value) ? value : value && typeof value === 'object' ? Object.values(value) : [];
 const entityId = value => value?.id ?? value?.shotId ?? value?.clipId ?? value?.task_id ?? value?.taskId ?? null;
 const labelOf = (value, fallback = 'Untitled') => value?.name ?? value?.title ?? value?.label ?? value?.displayName ?? fallback;
@@ -33,11 +39,12 @@ const labelOf = (value, fallback = 'Untitled') => value?.name ?? value?.title ??
 function setVisible(id, visible) {
   const semantic = id.startsWith('studio-') ? id.slice(7) : null;
   const workspace = id.startsWith('workspace-') ? id.slice(10) : null;
-  const node = workspace ? firstNode(WORKSPACE_ROOTS[workspace]) : semantic ? shellNode(semantic) : byId(id);
-  if (!node) return;
-  node.hidden = !visible;
-  node.setAttribute('aria-hidden', String(!visible));
-  node.classList.toggle('is-active', visible);
+  const nodes = workspace ? workspaceNodes(workspace) : [semantic ? shellNode(semantic) : byId(id)].filter(Boolean);
+  nodes.forEach(node => {
+    node.hidden = !visible;
+    node.setAttribute('aria-hidden', String(!visible));
+    node.classList.toggle('is-active', visible);
+  });
 }
 
 function showToast(message, tone = 'info') {
