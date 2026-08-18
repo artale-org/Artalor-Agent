@@ -34,10 +34,23 @@ function requestId() {
   return globalThis.crypto?.randomUUID?.() || `compose-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+export function resolveTaskId(snapshot, location = globalThis.location) {
+  const explicit = snapshot?.project?.taskId;
+  if (explicit !== undefined && explicit !== null && String(explicit).trim()) return String(explicit).trim();
+
+  const projectId = snapshot?.project?.id ?? snapshot?.project?._id;
+  if (projectId !== undefined && projectId !== null && String(projectId).trim()) {
+    return String(projectId).trim().replace(/^project:/, '');
+  }
+
+  const query = new URLSearchParams(location?.search || '');
+  return query.get('task_id') || null;
+}
+
 function dispatchAdapter(store, api, type, payload) {
   const state = store.getState();
   const snapshot = state.snapshot;
-  const taskId = snapshot?.project?.taskId ?? snapshot?.project?.id ?? snapshot?.project?._id;
+  const taskId = resolveTaskId(snapshot);
   if (!taskId || !api?.command) return Promise.reject(new Error('Cannot edit without a project task id and command API'));
   const envelope = {
     requestId: requestId(),
