@@ -3,6 +3,7 @@ import { buildPlan } from './plan-builder.js';
 const asList = value => Array.isArray(value) ? value : value && typeof value === 'object' ? Object.values(value) : [];
 const idOf = value => value?.id ?? value?.runId ?? value?.agentRunId ?? null;
 const runStatus = run => String(run?.status ?? run?.state ?? 'planned').toLowerCase();
+const editableStatus = status => ['planned', 'pending', 'draft'].includes(status);
 
 function node(tag, className, text) {
   const value = document.createElement(tag);
@@ -56,12 +57,14 @@ async function sendCommand(api, store, type, payload) {
   return result;
 }
 
-function entityButton(entity, store) {
-  const button = node('button', 'copilot-entity-ref', `${entity.kind} · ${entity.label ?? entity.id}`);
+function entityButton(entity, store, compact = false) {
+  const label = entity.label ?? entity.id;
+  const button = node('button', `copilot-entity-ref${compact ? ' copilot-entity-ref--compact' : ''}`, compact ? label : `${entity.kind} · ${label}`);
   button.type = 'button';
   button.dataset.entityKind = entity.kind;
   button.dataset.entityId = entity.id;
-  button.setAttribute('aria-label', `Select ${entity.kind} ${entity.label ?? entity.id}`);
+  button.title = `${entity.kind}: ${label}`;
+  button.setAttribute('aria-label', `Select ${entity.kind} ${label}`);
   button.addEventListener('click', () => {
     const method = `select${entity.kind[0].toUpperCase()}${entity.kind.slice(1)}`;
     invoke(store, method, entity.id);
@@ -90,56 +93,86 @@ function normalizedEntities(run, operations) {
   return [...unique.values()];
 }
 
+function operationEntities(operation, fallback) {
+  const entities = asList(operation.affectedEntities ?? operation.affected_entities);
+  return entities.length ? entities.map(entity => ({
+    ...entity,
+    kind: entity.kind ?? entity.type,
+    id: String(entity.id ?? entity.entityId),
+  })).filter(entity => entity.kind && entity.id !== 'undefined') : fallback;
+}
+
 function formatTime(value) {
   const date = new Date(value || 0);
   return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
-function contextChips(host, snapshot, selection, store) {
+function statusLabel(status) {
+  return ({ planned: 'Ready to review', pending: 'Ready to review', draft: 'Draft', applied: 'Applied', rejected: 'Rejected', error: 'Error' })[status] ?? status;
+}
+
+function contextHeader(host, snapshot, selection, store) {
   host.replaceChildren();
   const plan = buildPlan({ mode: 'ask', snapshot, selection });
   const entities = plan.affectedEntities.filter(entity => entity.kind !== 'project');
-  const workspace = node('span', 'copilot-context-chip', `Workspace · ${selection.workspace || 'board'}`);
-  host.append(workspace);
-  entities.forEach(entity => host.append(entityButton(entity, store)));
-  if (!entities.length) host.append(node('span', 'copilot-context-empty', 'Select a shot, take, or clip to focus the draft.'));
+  const workspace = String(selection.workspace || 'board');
+  const copy = node('div', 'copilot-scope__copy');
+  copy.append(node('span', 'copilot-eyebrow', 'Current scope'), node('strong', 'copilot-scope__title', workspace[0].toUpperCase() + workspace.slice(1)));
+  const summary = entities.length
+    ? entities.slice(-2).map(entity => `${entity.kind} “${entity.label}”`).join(' · ')
+    : 'Project-wide · select an item to narrow the draft';
+  copy.append(node('span', 'copilot-scope__summary', summary));
+  host.append(copy);
+
+  if (entities.length) {
+    const details = node('details', 'copilot-scope__details');
+    const trigger = node('summary', '', `${entities.length} selected`);
+    const refs = node('div', 'copilot-scope__entities');
+    entities.forEach(entity => refs.append(entityButton(entity, store)));
+    details.append(trigger, refs);
+    host.append(details);
+  }
 }
 
-function planCard(run, store, handlers, selectedIds) {
+function detailBlock(operation) {
+  const details = node('details', 'copilot-operation__details');
+  details.append(node('summary', '', 'Operation details'));
+  const payload = node('code', 'copilot-operation__payload', JSON.stringify(operation.payload, null, 2));
+  details.append(payload);
+  return details;
+}
+
+function planCard(run, store, handlers, selectedIds, index) {
   const operations = normalizedOperations(run);
   const entities = normalizedEntities(run, operations);
   const status = runStatus(run);
-  const editable = status === 'planned' || status === 'pending' || status === 'draft';
+  const editable = editableStatus(status);
   const card = node('article', 'copilot-plan-card');
   card.dataset.status = status;
   card.dataset.runId = String(idOf(run));
 
   const header = node('header', 'copilot-plan-card__header');
-  const headingWrap = node('div');
-  headingWrap.append(node('strong', 'copilot-plan-card__title', run.title ?? (run.mode === 'ask' ? 'Local context answer' : 'Copilot plan')));
-  const time = node('time', 'copilot-plan-card__time', formatTime(run.updatedAt ?? run.createdAt));
-  headingWrap.append(time);
-  const badge = node('span', 'copilot-status', status);
-  header.append(headingWrap, badge);
+  const marker = node('span', 'copilot-timeline-marker');
+  marker.setAttribute('aria-hidden', 'true');
+  const headingWrap = node('div', 'copilot-plan-card__heading');
+  const meta = node('div', 'copilot-plan-card__meta');
+  meta.append(node('time', 'copilot-plan-card__time', formatTime(run.updatedAt ?? run.createdAt)), node('span', 'copilot-status', statusLabel(status)));
+  headingWrap.append(node('strong', 'copilot-plan-card__title', run.title ?? (run.mode === 'ask' ? 'Local context answer' : 'Review draft')), meta);
+  header.append(marker, headingWrap);
   card.append(header);
 
-  const prompt = node('p', 'copilot-plan-card__prompt', run.prompt || 'Untitled request');
-  card.append(prompt);
+  const request = node('div', 'copilot-request');
+  request.append(node('span', 'copilot-eyebrow', run.mode === 'ask' ? 'Question' : 'Request'), node('p', 'copilot-plan-card__prompt', run.prompt || 'Untitled request'));
+  card.append(request);
   if (run.answer) card.append(node('p', 'copilot-plan-card__answer', run.answer));
-
-  if (entities.length) {
-    const refs = node('div', 'copilot-plan-card__entities');
-    refs.setAttribute('aria-label', 'Affected entities');
-    entities.forEach(entity => refs.append(entityButton(entity, store)));
-    card.append(refs);
-  }
 
   if (operations.length) {
     const fieldset = node('fieldset', 'copilot-operations');
-    const legend = node('legend', '', 'Review proposed operations');
+    const legend = node('legend', '', `${operations.length} ${operations.length === 1 ? 'step' : 'steps'} to review`);
     fieldset.append(legend);
-    operations.forEach(operation => {
-      const label = node('label', 'copilot-operation');
+    operations.forEach((operation, operationIndex) => {
+      const step = node('div', 'copilot-operation');
+      const control = node('label', 'copilot-operation__control');
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
       checkbox.name = `operation-${idOf(run)}`;
@@ -147,26 +180,46 @@ function planCard(run, store, handlers, selectedIds) {
       checkbox.checked = selectedIds.has(operation.id);
       checkbox.disabled = !editable || handlers.pending;
       checkbox.addEventListener('change', () => handlers.toggle(operation.id, checkbox.checked));
-      const copy = node('span', 'copilot-operation__copy');
-      copy.append(node('strong', '', operation.summary ?? operation.type));
-      copy.append(node('code', '', operation.type));
-      const payload = node('span', 'copilot-operation__payload', JSON.stringify(operation.payload));
-      copy.append(payload);
-      label.append(checkbox, copy);
-      fieldset.append(label);
+      control.append(checkbox, node('span', 'copilot-operation__number', String(operationIndex + 1)));
+
+      const copy = node('div', 'copilot-operation__copy');
+      const operationHeading = node('div', 'copilot-operation__heading');
+      operationHeading.append(node('strong', '', operation.summary ?? operation.type), node('span', 'copilot-operation__badge', operation.type));
+      copy.append(operationHeading);
+      const refs = node('div', 'copilot-operation__entities');
+      operationEntities(operation, entities).forEach(entity => refs.append(entityButton(entity, store, true)));
+      if (refs.childElementCount) copy.append(refs);
+      copy.append(detailBlock(operation));
+      step.append(control, copy);
+      fieldset.append(step);
     });
     card.append(fieldset);
   } else if (run.mode !== 'ask') {
-    card.append(node('p', 'copilot-plan-card__empty', 'No supported operation was drafted. Nothing can be applied.'));
+    const noOperation = node('div', 'copilot-inline-state');
+    noOperation.append(node('strong', '', 'No supported operation'), node('span', '', 'Adjust the request or select a specific shot, take, or clip.'));
+    card.append(noOperation);
   }
 
   const warnings = asList(run.warnings);
-  if (warnings.length) {
-    const warningList = node('ul', 'copilot-warnings');
-    warnings.forEach(warning => warningList.append(node('li', '', warning)));
-    card.append(warningList);
+  if (warnings.length || entities.length) {
+    const details = node('details', 'copilot-plan-details');
+    const summaryParts = [];
+    if (entities.length) summaryParts.push(`${entities.length} affected`);
+    if (warnings.length) summaryParts.push(`${warnings.length} ${warnings.length === 1 ? 'note' : 'notes'}`);
+    details.append(node('summary', '', summaryParts.join(' · ')));
+    if (entities.length) {
+      const refs = node('div', 'copilot-plan-card__entities');
+      entities.forEach(entity => refs.append(entityButton(entity, store)));
+      details.append(refs);
+    }
+    if (warnings.length) {
+      const warningList = node('ul', 'copilot-warnings');
+      warnings.forEach(warning => warningList.append(node('li', '', warning)));
+      details.append(warningList);
+    }
+    details.append(node('p', 'copilot-cost', run.estimatedCost ?? run.estimated_cost ?? 'No media generation cost'));
+    card.append(details);
   }
-  card.append(node('p', 'copilot-cost', run.estimatedCost ?? run.estimated_cost ?? 'No media generation cost'));
 
   if (editable) {
     const actions = node('div', 'copilot-plan-card__actions');
@@ -184,6 +237,7 @@ function planCard(run, store, handlers, selectedIds) {
     }
     card.append(actions);
   }
+  if (index > 0 && !editable) card.classList.add('copilot-plan-card--compact');
   return card;
 }
 
@@ -197,53 +251,70 @@ export function mount({ root, store, api }) {
   const selections = new Map();
 
   root.classList.add('copilot');
-  const heading = node('div', 'copilot-heading');
-  const headingText = node('div');
-  headingText.append(node('h2', '', 'Copilot'));
-  headingText.append(node('p', '', 'Local deterministic draft · no provider or LLM calls'));
-  heading.append(headingText);
+  const scope = node('section', 'copilot-scope');
+  scope.setAttribute('aria-label', 'Current Studio context');
 
+  const modesSection = node('section', 'copilot-mode-section');
+  const modesTopline = node('div', 'copilot-mode-section__topline');
+  modesTopline.append(node('span', 'copilot-eyebrow', 'Mode'));
+  const autoNote = node('span', 'copilot-auto-note', 'Auto off · explicit approval required');
+  autoNote.id = 'copilot-auto-help';
+  modesTopline.append(autoNote);
   const modes = node('div', 'copilot-modes');
   modes.setAttribute('role', 'group');
   modes.setAttribute('aria-label', 'Copilot mode');
   const planMode = node('button', 'copilot-mode', 'Plan');
   const askMode = node('button', 'copilot-mode', 'Ask');
-  const autoMode = node('button', 'copilot-mode', 'Auto');
-  [planMode, askMode, autoMode].forEach(button => { button.type = 'button'; modes.append(button); });
-  autoMode.disabled = true;
-  autoMode.title = 'Auto is disabled in MVP. Review and explicitly apply every operation.';
-  autoMode.setAttribute('aria-describedby', 'copilot-auto-help');
-  heading.append(modes);
+  [planMode, askMode].forEach(button => { button.type = 'button'; modes.append(button); });
+  modesSection.append(modesTopline, modes);
 
-  const autoHelp = node('p', 'copilot-auto-help', 'Auto is disabled in MVP. Copilot never mutates the project until you review and apply.');
-  autoHelp.id = 'copilot-auto-help';
-  const chips = node('div', 'copilot-context');
-  chips.setAttribute('aria-label', 'Current Studio context');
   const form = node('form', 'copilot-composer');
-  const label = node('label', '', 'What should Copilot review?');
+  const label = node('label', '', 'Describe what you want to change');
   label.htmlFor = 'copilot-prompt';
   const textarea = document.createElement('textarea');
   textarea.id = 'copilot-prompt';
-  textarea.rows = 4;
+  textarea.rows = 3;
   textarea.required = true;
   textarea.placeholder = 'Example: Rename the selected shot “Closing detail”';
+  const suggestions = node('div', 'copilot-suggestions');
+  suggestions.setAttribute('aria-label', 'Suggested actions');
+  const composerFooter = node('div', 'copilot-composer__footer');
+  const formHelp = node('span', 'copilot-composer__help', 'Local only · no generation cost');
   const submit = node('button', 'copilot-button copilot-button--primary', 'Create review draft');
   submit.type = 'submit';
-  const formHelp = node('p', 'copilot-composer__help', 'Supported MVP edits: shot metadata, Canvas card position, selected take, and clip move/trim.');
-  form.append(label, textarea, formHelp, submit);
+  composerFooter.append(formHelp, submit);
+  form.append(label, textarea, suggestions, composerFooter);
+
   const feedback = node('div', 'copilot-feedback');
   feedback.setAttribute('role', 'status');
   feedback.setAttribute('aria-live', 'polite');
-  const runsHeading = node('h3', 'copilot-runs-heading', 'Saved runs');
+  const runsHeader = node('div', 'copilot-runs-header');
+  runsHeader.append(node('h3', 'copilot-runs-heading', 'Saved runs'), node('span', 'copilot-runs-count', '0'));
   const runsRoot = node('div', 'copilot-runs');
-  root.replaceChildren(heading, autoHelp, chips, form, feedback, runsHeading, runsRoot);
+  root.replaceChildren(scope, modesSection, form, feedback, runsHeader, runsRoot);
 
   function setMode(next) {
     mode = next;
     planMode.setAttribute('aria-pressed', String(mode === 'plan'));
     askMode.setAttribute('aria-pressed', String(mode === 'ask'));
+    label.textContent = mode === 'ask' ? 'Ask about the current scope' : 'Describe what you want to change';
     submit.textContent = mode === 'ask' ? 'Save local answer' : 'Create review draft';
     textarea.placeholder = mode === 'ask' ? 'Ask about the current selection' : 'Example: Move the selected clip to 12 seconds';
+  }
+
+  function renderSuggestions(snapshot, selection) {
+    const plan = buildPlan({ mode, snapshot, selection });
+    suggestions.replaceChildren();
+    asList(plan.suggestedActions).slice(0, 3).forEach(suggestion => {
+      const button = node('button', 'copilot-suggestion', suggestion.label);
+      button.type = 'button';
+      button.disabled = pending;
+      button.addEventListener('click', () => {
+        textarea.value = suggestion.prompt;
+        textarea.focus();
+      });
+      suggestions.append(button);
+    });
   }
 
   async function act(type, payload) {
@@ -286,27 +357,41 @@ export function mount({ root, store, api }) {
   function render() {
     if (destroyed) return;
     const { snapshot, selection } = stateFrom(store);
-    contextChips(chips, snapshot, selection, store);
+    contextHeader(scope, snapshot, selection, store);
     planMode.disabled = pending;
     askMode.disabled = pending;
     textarea.disabled = pending;
     submit.disabled = pending;
     setMode(mode);
-    feedback.textContent = errorMessage || (pending ? 'Saving command…' : 'Drafts are persisted with the project snapshot.');
-    feedback.dataset.error = String(Boolean(errorMessage));
+    renderSuggestions(snapshot, selection);
+
+    feedback.replaceChildren();
+    if (errorMessage) {
+      feedback.dataset.state = 'error';
+      feedback.append(node('strong', '', 'Could not save command'), node('span', '', errorMessage));
+    } else if (pending) {
+      feedback.dataset.state = 'loading';
+      feedback.append(node('span', 'copilot-spinner'), node('span', '', 'Saving to the project snapshot…'));
+    } else {
+      feedback.dataset.state = 'ready';
+      feedback.append(node('span', '', 'Drafts persist with this project. Nothing changes until Apply.'));
+    }
+
     runsRoot.replaceChildren();
     const runs = asList(snapshot.agentRuns ?? snapshot.agent_runs).sort((a, b) => new Date(b.updatedAt ?? b.createdAt ?? 0) - new Date(a.updatedAt ?? a.createdAt ?? 0));
+    runsHeader.querySelector('.copilot-runs-count').textContent = String(runs.length);
     if (!runs.length) {
       const empty = node('div', 'copilot-empty');
-      empty.append(node('span', 'copilot-empty__icon', '◇'), node('strong', '', 'No Copilot runs yet'), node('p', '', 'Create a local draft to inspect every operation before applying it.'));
+      const emptyCopy = node('div');
+      emptyCopy.append(node('strong', '', 'No saved runs'), node('p', '', 'Start with a suggestion or write a request. Every operation will be reviewable before it is applied.'));
       const focus = node('button', 'copilot-button copilot-button--quiet', 'Write a request');
       focus.type = 'button';
       focus.addEventListener('click', () => textarea.focus());
-      empty.append(focus);
+      empty.append(emptyCopy, focus);
       runsRoot.append(empty);
       return;
     }
-    runs.forEach(run => {
+    runs.forEach((run, index) => {
       const runId = String(idOf(run));
       const operations = normalizedOperations(run);
       if (!selections.has(runId)) selections.set(runId, new Set(operations.map(operation => operation.id)));
@@ -317,7 +402,7 @@ export function mount({ root, store, api }) {
         reject: () => act('agent_run.reject', { agentRunId: runId }),
         apply: () => act('agent_run.apply', { agentRunId: runId, operationIds: [...selected] }),
       };
-      runsRoot.append(planCard(run, store, handlers, selected));
+      runsRoot.append(planCard(run, store, handlers, selected, index));
     });
   }
 

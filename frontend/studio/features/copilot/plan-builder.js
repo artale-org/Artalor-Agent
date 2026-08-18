@@ -49,6 +49,37 @@ function operation(id, type, payload, summary, entities, warnings = []) {
   return { id, type, payload, summary, affectedEntities: entities.filter(Boolean), warnings };
 }
 
+function suggestionsFor(context, mode) {
+  if (mode === 'ask') {
+    return [
+      { label: 'Summarize scope', prompt: 'Summarize the current selection and its relationships.' },
+      { label: 'What is selected?', prompt: 'What is currently selected?' },
+    ];
+  }
+  if (context.clip) {
+    return [
+      { label: 'Move clip', prompt: 'Move the selected clip to 12 seconds' },
+      { label: 'Trim clip', prompt: 'Trim the selected clip to 5 seconds' },
+    ];
+  }
+  if (context.take) {
+    return [
+      { label: 'Use this take', prompt: `Select take “${ref('take', context.take).label}”` },
+      { label: 'Rename shot', prompt: 'Rename the selected shot “Closing detail”' },
+    ];
+  }
+  if (context.shot) {
+    return [
+      { label: 'Rename shot', prompt: 'Rename the selected shot “Closing detail”' },
+      { label: 'Move card', prompt: 'Move the selected Canvas card right by 80' },
+    ];
+  }
+  return [
+    { label: 'Review selection', prompt: 'Review the current selection' },
+    { label: 'Summarize scope', prompt: 'Summarize the current project scope' },
+  ];
+}
+
 function shotUpdate(prompt, context) {
   if (!context.shot) return null;
   const lower = prompt.toLowerCase();
@@ -112,6 +143,7 @@ export function buildPlan({ prompt = '', mode = 'plan', snapshot = {}, selection
       mode: 'ask', prompt: cleanPrompt, title: 'Local context answer',
       answer: affected.length ? `Current context: ${affected.map(item => `${item.kind} “${item.label}”`).join(', ')}. No changes are proposed.` : 'No entity is currently selected. No changes are proposed.',
       affectedEntities: affected, proposedOperations: [], warnings: ['Ask mode is read-only.'], estimatedCost: 'No media generation cost', context,
+      suggestedActions: suggestionsFor(context, mode),
     };
   }
 
@@ -131,6 +163,7 @@ export function buildPlan({ prompt = '', mode = 'plan', snapshot = {}, selection
     affectedEntities: candidate?.affectedEntities ?? affected,
     proposedOperations: candidate ? [candidate] : [], warnings,
     estimatedCost: 'No media generation cost', context,
+    suggestedActions: suggestionsFor(context, mode),
   };
 }
 
