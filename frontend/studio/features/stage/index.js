@@ -64,7 +64,9 @@ function requestId() {
 }
 
 function taskIdFor(snapshot, selection) {
-  return snapshot.taskId || snapshot.projectId || snapshot.id || selection.projectId || null;
+  const project = snapshot.project && typeof snapshot.project === "object" ? snapshot.project : {};
+  const candidate = project.taskId || snapshot.taskId || snapshot.projectId || snapshot.id || project.id || selection.projectId || null;
+  return typeof candidate === "string" && candidate.startsWith("project:") ? candidate.slice("project:".length) : candidate;
 }
 
 function applySnapshot(store, result) {
