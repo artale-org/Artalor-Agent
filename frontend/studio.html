@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="studio/css/compose.css">
     <link rel="stylesheet" href="studio/css/copilot.css">
     <link rel="stylesheet" href="studio/css/activity.css">
+    <link rel="stylesheet" href="studio/css/polish.css">
 </head>
 <body>
     <a class="skip-link" href="#canvas-mount">Skip to workspace</a>
@@ -155,43 +156,45 @@
             </section>
         </main>
 
-        <aside class="inspector" aria-label="Inspector">
-            <div class="panel-heading compact">
-                <div><span class="eyebrow">Selected</span><h2>Shot 01A</h2></div>
-                <button class="icon-button" type="button" aria-label="Close inspector"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-            </div>
-            <div id="studio-inspector" class="inspector-mount mount-surface" data-mount="inspector">
-                <div class="inspector-preview"><span>16:9</span><div class="mini-frame" aria-hidden="true"></div></div>
-                <div class="inspector-section">
-                    <div class="section-heading"><strong>Direction</strong><button type="button">Reset</button></div>
-                    <label for="prompt-placeholder">Visual prompt</label>
-                    <div id="prompt-placeholder" class="field-placeholder">A quiet orbital horizon emerges through deep shadow, precise reflections, slow cinematic push…</div>
+        <section class="right-context" aria-label="Selection and Copilot">
+            <aside class="inspector" aria-label="Inspector" data-panel-state="open">
+                <div class="panel-heading compact">
+                    <div><span class="eyebrow">Selected</span><h2>Shot 01A</h2></div>
+                    <button class="icon-button" type="button" aria-label="Close inspector"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
                 </div>
-                <div class="inspector-section">
-                    <div class="property-row"><span>Duration</span><strong>3.2 s</strong></div>
-                    <div class="property-row"><span>Motion</span><strong>Slow push</strong></div>
-                    <div class="property-row"><span>Model</span><strong>Director v2</strong></div>
+                <div id="studio-inspector" class="inspector-mount mount-surface" data-mount="inspector">
+                    <div class="inspector-preview"><span>16:9</span><div class="mini-frame" aria-hidden="true"></div></div>
+                    <div class="inspector-section">
+                        <div class="section-heading"><strong>Direction</strong><button type="button">Reset</button></div>
+                        <label for="prompt-placeholder">Visual prompt</label>
+                        <div id="prompt-placeholder" class="field-placeholder">A quiet orbital horizon emerges through deep shadow, precise reflections, slow cinematic push…</div>
+                    </div>
+                    <div class="inspector-section">
+                        <div class="property-row"><span>Duration</span><strong>3.2 s</strong></div>
+                        <div class="property-row"><span>Motion</span><strong>Slow push</strong></div>
+                        <div class="property-row"><span>Model</span><strong>Director v2</strong></div>
+                    </div>
+                    <div class="inspector-error error-surface" role="status" hidden>
+                        <strong>Preview unavailable</strong><span>Keep editing while we reconnect.</span><button type="button">Retry</button>
+                    </div>
                 </div>
-                <div class="inspector-error error-surface" role="status" hidden>
-                    <strong>Preview unavailable</strong><span>Keep editing while we reconnect.</span><button type="button">Retry</button>
-                </div>
-            </div>
-        </aside>
+            </aside>
 
-        <aside class="copilot-rail" aria-label="Artalor Copilot" data-panel-state="open">
-            <div class="copilot-heading">
-                <div class="copilot-identity"><span class="copilot-glyph" aria-hidden="true">A</span><span><strong>Artalor Copilot</strong><small>Production aware</small></span></div>
-                <button class="icon-button" id="copilot-toggle" type="button" aria-label="Toggle Copilot" aria-controls="studio-copilot" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
-            </div>
-            <div id="studio-copilot" class="copilot-mount mount-surface" data-mount="copilot">
-                <div class="copilot-intro"><span class="copilot-pulse" aria-hidden="true"></span><p>I’m tracking your outline, selected shot, and current render. Ask me to shape the scene or handle production work.</p></div>
-                <div class="suggestion-list" aria-label="Suggested prompts">
-                    <button type="button">Make this opening feel more precise</button>
-                    <button type="button">Find continuity issues</button>
-                    <button type="button">Draft two alternate beats</button>
+            <aside class="copilot-rail" aria-label="Artalor Copilot" data-panel-state="open">
+                <div class="copilot-heading">
+                    <div class="copilot-identity"><span class="copilot-glyph" aria-hidden="true">A</span><span><strong>Artalor Copilot</strong><small>Production aware</small></span></div>
+                    <button class="icon-button" id="copilot-toggle" type="button" aria-label="Toggle Copilot" aria-controls="studio-copilot" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
                 </div>
-            </div>
-        </aside>
+                <div id="studio-copilot" class="copilot-mount mount-surface" data-mount="copilot">
+                    <div class="copilot-intro"><span class="copilot-pulse" aria-hidden="true"></span><p>I’m tracking your outline, selected shot, and current render. Ask me to shape the scene or handle production work.</p></div>
+                    <div class="suggestion-list" aria-label="Suggested prompts">
+                        <button type="button">Make this opening feel more precise</button>
+                        <button type="button">Find continuity issues</button>
+                        <button type="button">Draft two alternate beats</button>
+                    </div>
+                </div>
+            </aside>
+        </section>
 
         <footer class="production-dock" aria-label="Production controls">
             <section class="job-shelf" aria-label="Jobs and activity">
