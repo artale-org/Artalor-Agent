@@ -7,11 +7,6 @@ function el(tag, className, text) {
   return node;
 }
 
-function appendFact(list, label, value) {
-  if (value === undefined || value === null || value === "") return;
-  list.append(el("dt", "", label), el("dd", "", value));
-}
-
 function asArray(value) {
   if (Array.isArray(value)) return value;
   return value && typeof value === "object" ? Object.values(value) : [];
@@ -23,15 +18,11 @@ function sameId(left, right) {
 
 function stateParts(store) {
   const state = store?.getState?.() || {};
-  return {
-    state,
-    snapshot: state.snapshot || {},
-    selection: state.selection || {},
-  };
+  return { state, snapshot: state.snapshot || {}, selection: state.selection || {} };
 }
 
 function selectedEntities(store, optimisticTakeId) {
-  const { snapshot, selection } = stateParts(store);
+  const { state, snapshot, selection } = stateParts(store);
   const shots = asArray(snapshot.shots);
   const takes = asArray(snapshot.takes);
   const shot = shots.find((item) => sameId(item.id, selection.shotId)) || null;
@@ -41,7 +32,7 @@ function selectedEntities(store, optimisticTakeId) {
     shotTakes.find((item) => item.current) ||
     shotTakes.find((item) => item.available !== false) ||
     shotTakes[0] || null;
-  return { snapshot, selection, shot, shotTakes, take };
+  return { state, snapshot, selection, shot, shotTakes, take };
 }
 
 function action(store, name) {
@@ -53,7 +44,6 @@ function action(store, name) {
 function selectTakeLocally(store, shotId, takeId) {
   const select = action(store, "selectTake");
   if (!select) return;
-  // The canonical store takes a take id; older integrations used two ids.
   if (select.length >= 2) select(shotId, takeId);
   else select(takeId);
 }
@@ -77,48 +67,48 @@ function applySnapshot(store, result) {
     return;
   }
   const snapshot = result.snapshot || result.data?.snapshot || result.data;
-  if (!snapshot || typeof snapshot !== "object") return;
-  const apply = action(store, "replaceSnapshot") || action(store, "setSnapshot") || action(store, "hydrate");
+  const apply = snapshot && (action(store, "replaceSnapshot") || action(store, "setSnapshot") || action(store, "hydrate"));
   apply?.(snapshot);
 }
 
-/** All persisted Stage writes pass through this one integration point. */
 async function sendCommand({ api, store, type, payload }) {
   if (typeof api?.command !== "function") throw new Error("Stage command API is unavailable.");
   const { snapshot, selection } = stateParts(store);
   const id = requestId();
   const expectedRevision = snapshot.revision;
-  let result;
-  if (api.command.length <= 1) {
-    // createStudioApi(command, options)
-    result = await api.command({ type, payload }, { requestId: id, expectedRevision });
-  } else {
-    // Frozen host adapter: command(taskId, envelope)
-    result = await api.command(taskIdFor(snapshot, selection), {
-      requestId: id,
-      expectedRevision,
-      command: { type, payload },
-    });
-  }
+  const result = api.command.length <= 1
+    ? await api.command({ type, payload }, { requestId: id, expectedRevision })
+    : await api.command(taskIdFor(snapshot, selection), { requestId: id, expectedRevision, command: { type, payload } });
   applySnapshot(store, result);
   return result;
 }
 
-function readable(value) {
-  if (value === undefined || value === null || value === "") return "—";
-  if (typeof value === "object") {
-    try { return JSON.stringify(value, null, 2); } catch { return String(value); }
-  }
-  return String(value);
+function firstValue(...values) {
+  return values.find((value) => value !== undefined && value !== null && value !== "");
 }
 
 function versionLabel(take) {
-  return take.version === undefined || take.version === null || take.version === "" ? "Unversioned" : `Version ${take.version}`;
+  return take?.version === undefined || take?.version === null || take?.version === "" ? "Unversioned" : `v${take.version}`;
 }
 
 function takeSort(a, b) {
   const versions = String(a.version ?? "").localeCompare(String(b.version ?? ""), undefined, { numeric: true });
   return versions || String(a.id).localeCompare(String(b.id));
+}
+
+function shotLabel(shot, snapshot) {
+  const explicit = firstValue(shot.metadata?.shotLabel, shot.metadata?.label, shot.label, shot.code);
+  if (explicit) return String(explicit).toUpperCase().startsWith("SHOT") ? String(explicit) : `SHOT ${explicit}`;
+  const index = asArray(snapshot.shots).findIndex((item) => sameId(item.id, shot.id));
+  return `SHOT ${String(Math.max(0, index) + 1).padStart(2, "0")}A`;
+}
+
+function shotTitle(shot) {
+  return firstValue(shot.metadata?.title, shot.title, shot.name, shot.metadata?.scene_summary, shot.scene_summary, `Shot ${shot.id}`);
+}
+
+function shotStatus(shot, take) {
+  return firstValue(shot.status, shot.metadata?.status, take?.available === false ? "Missing media" : take ? "Ready" : "No takes");
 }
 
 function safeOpenUrl(raw) {
@@ -144,14 +134,22 @@ async function copyText(text) {
   input.remove();
 }
 
+function iconButton(label, glyph) {
+  const button = el("button", "stage-icon-button", glyph);
+  button.type = "button";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  return button;
+}
+
 function renderEmpty(root) {
   const empty = el("section", "stage-empty");
   empty.setAttribute("aria-labelledby", "stage-empty-title");
-  const icon = el("div", "stage-empty__icon", "▶");
+  const icon = el("div", "stage-empty__icon", "□");
   icon.setAttribute("aria-hidden", "true");
-  const title = el("h2", "", "Nothing selected");
+  const title = el("h2", "", "Select a shot to begin");
   title.id = "stage-empty-title";
-  empty.append(icon, title, el("p", "", "Select a shot in Board or Compose to preview its media, compare takes, and inspect provenance."));
+  empty.append(icon, title, el("p", "", "Choose a shot in Board or Compose to review its intent, compare takes, and inspect source details."));
   root.replaceChildren(empty);
 }
 
@@ -160,125 +158,232 @@ function renderTakeButton(take, active, onChoose) {
   button.type = "button";
   button.dataset.takeId = take.id;
   button.setAttribute("aria-pressed", String(active));
-  button.setAttribute("aria-label", `${active ? "Selected: " : "Select "}${take.role || "take"}, ${versionLabel(take)}, ${take.kind || "placeholder"}`);
+  button.setAttribute("aria-label", `${active ? "Selected " : "Select "}${take.name || take.role || "take"}, ${versionLabel(take)}`);
 
   const thumb = el("span", "stage-take__thumb");
   const url = getTakeSourceUrl(take);
-  if (take.kind === "image" && url && take.available !== false) {
+  const poster = firstValue(take.metadata?.poster, take.poster);
+  if ((take.kind === "image" && url) || (take.kind === "video" && poster)) {
     const image = el("img");
     image.alt = "";
     image.loading = "lazy";
-    image.src = url;
+    image.src = take.kind === "image" ? url : poster;
     image.addEventListener("error", () => thumb.replaceChildren(el("span", "stage-take__kind", "Missing")), { once: true });
     thumb.append(image);
   } else {
-    thumb.append(el("span", "stage-take__kind", take.available === false ? "Missing" : take.kind || "Take"));
+    const kind = take.available === false ? "Missing" : take.kind || "Take";
+    thumb.append(el("span", "stage-take__kind", kind));
   }
 
+  const overlay = el("span", "stage-take__overlay");
+  if (active) overlay.append(el("span", "stage-take__badge", "Selected"));
+  if (take.current) overlay.append(el("span", "stage-take__badge stage-take__badge--muted", "Current"));
+  thumb.append(overlay);
+
   const text = el("span", "stage-take__text");
-  text.append(el("strong", "", take.name || take.id), el("small", "", take.current ? "Current take" : (take.available === false ? "Unavailable" : take.kind || "placeholder")));
+  const name = el("strong", "", take.name || take.role || "Untitled take");
+  name.title = take.name || take.role || "Untitled take";
+  text.append(name, el("small", "", `${versionLabel(take)} · ${take.available === false ? "Unavailable" : take.kind || "placeholder"}`));
   button.append(thumb, text);
   button.addEventListener("click", onChoose);
   return button;
 }
 
-function renderContactSheet(container, takes, activeId, onChoose) {
+function renderFilmstrip(container, takes, activeId, onChoose) {
   container.replaceChildren();
-  const roles = new Map();
-  for (const take of [...takes].sort(takeSort)) {
-    const role = take.role || "Other";
-    if (!roles.has(role)) roles.set(role, new Map());
-    const versions = roles.get(role);
-    const version = versionLabel(take);
-    if (!versions.has(version)) versions.set(version, []);
-    versions.get(version).push(take);
+  if (!takes.length) {
+    const empty = el("div", "stage-filmstrip__empty");
+    empty.append(el("strong", "", "No takes yet"), el("span", "", "Generate or attach media to compare variants here."));
+    container.append(empty);
+    return;
   }
-
-  for (const [role, versions] of roles) {
-    const roleSection = el("section", "stage-contact__role");
-    roleSection.append(el("h3", "stage-contact__role-title", role));
-    for (const [version, versionTakes] of versions) {
-      const group = el("div", "stage-contact__version");
-      group.append(el("h4", "stage-contact__version-title", version));
-      const grid = el("div", "stage-contact__grid");
-      grid.setAttribute("role", "list");
-      for (const take of versionTakes) {
-        const wrapper = el("div");
-        wrapper.setAttribute("role", "listitem");
-        wrapper.append(renderTakeButton(take, take.id === activeId, () => onChoose(take)));
-        grid.append(wrapper);
-      }
-      group.append(grid);
-      roleSection.append(group);
-    }
-    container.append(roleSection);
-  }
+  for (const take of [...takes].sort(takeSort)) container.append(renderTakeButton(take, sameId(take.id, activeId), () => onChoose(take)));
 }
 
-function renderDetails(container, take) {
-  container.replaceChildren();
-  const facts = el("dl", "stage-facts");
-  appendFact(facts, "Take ID", take.id);
-  appendFact(facts, "Role", take.role || "Other");
-  appendFact(facts, "Kind", take.kind || "placeholder");
-  appendFact(facts, "Version", take.version ?? "Unversioned");
-  appendFact(facts, "Availability", take.available === false ? "Unavailable" : "Available");
-  appendFact(facts, "Current", take.current ? "Yes" : "No");
-  container.append(facts);
+function addRow(list, label, value, { code = false, actions = null } = {}) {
+  if (value === undefined || value === null || value === "") return;
+  const row = el("div", "stage-property");
+  const term = el("dt", "", label);
+  const detail = el("dd", code ? "stage-property__value stage-property__value--code" : "stage-property__value");
+  const valueNode = el("span", "stage-property__truncate", value);
+  valueNode.title = String(value);
+  detail.append(valueNode);
+  if (actions) detail.append(actions);
+  row.append(term, detail);
+  list.append(row);
+}
 
-  const technical = el("details", "stage-details");
-  const technicalSummary = el("summary", "", "Technical metadata");
-  technical.append(technicalSummary, el("pre", "stage-details__json", readable(take.metadata)));
+function primitiveEntries(value, excluded = []) {
+  if (!value || typeof value !== "object") return [];
+  const hidden = new Set(excluded);
+  return Object.entries(value).filter(([key, item]) => !hidden.has(key) && ["string", "number", "boolean"].includes(typeof item) && item !== "");
+}
 
-  const provenance = el("details", "stage-details");
-  const provenanceSummary = el("summary", "", "Source and provenance");
-  provenance.append(provenanceSummary, el("pre", "stage-details__json", readable(take.source)));
-  container.append(technical, provenance);
+function section(title, rows, { open = true } = {}) {
+  const details = el("details", "stage-inspector-section");
+  details.open = open;
+  const summary = el("summary", "stage-inspector-section__title");
+  summary.append(el("span", "", title), el("span", "stage-inspector-section__chevron", "⌄"));
+  details.append(summary, rows);
+  return details;
+}
+
+function narrationBlock(value) {
+  const details = el("details", "stage-narration");
+  const summary = el("summary", "", "Narration");
+  const text = el("p", "", value || "No narration written for this shot.");
+  if (!value) text.classList.add("is-empty");
+  details.append(summary, text);
+  return details;
+}
+
+function renderInspector(root, { shot, take, snapshot, operationMessage, operationError, onEdit, onCopy }) {
+  if (!root) return;
+  root.replaceChildren();
+  root.classList.add("stage-selected-inspector");
+
+  const header = el("div", "stage-inspector-header");
+  const titleWrap = el("div", "stage-inspector-header__title");
+  titleWrap.append(el("span", "stage-inspector-kicker", shotLabel(shot, snapshot)), el("h2", "", shotTitle(shot)));
+  const edit = el("button", "stage-button stage-button--quiet", "Edit metadata");
+  edit.type = "button";
+  edit.addEventListener("click", onEdit);
+  header.append(titleWrap, edit);
+  const status = el("span", "stage-status-pill", shotStatus(shot, take));
+  root.append(header, status);
+
+  const metadata = shot.metadata && typeof shot.metadata === "object" ? shot.metadata : {};
+  const overview = el("dl", "stage-properties");
+  addRow(overview, "Shot ID", shot.id, { code: true });
+  addRow(overview, "Duration", firstValue(shot.duration, metadata.duration));
+  addRow(overview, "Shot type", firstValue(shot.shotType, shot.shot_type, metadata.shotType, metadata.shot_type));
+  addRow(overview, "Selected take", take ? `${take.name || take.role || "Take"} · ${versionLabel(take)}` : "None");
+  root.append(section("Overview", overview));
+
+  const creative = el("div", "stage-creative");
+  const intent = firstValue(metadata.intent, metadata.prompt, metadata.video_description, metadata.description, shot.prompt, shot.description);
+  if (intent) {
+    creative.append(el("span", "stage-inspector-label", "Shot intent"), el("p", "stage-intent", intent));
+  } else {
+    const missing = el("p", "stage-section-empty", "No creative direction has been added.");
+    creative.append(missing);
+  }
+  const creativeFacts = el("dl", "stage-properties");
+  addRow(creativeFacts, "Camera", firstValue(metadata.camera_movement, metadata.cameraMovement, shot.camera_movement));
+  addRow(creativeFacts, "Framing", firstValue(metadata.framing, metadata.shot_type, shot.shot_type));
+  addRow(creativeFacts, "Overlay", firstValue(metadata.text_overlay, metadata.textOverlay));
+  addRow(creativeFacts, "Transition", firstValue(metadata.transition, shot.transition));
+  creative.append(creativeFacts, narrationBlock(firstValue(metadata.narration, shot.narration)));
+  root.append(section("Creative", creative));
+
+  const technical = el("dl", "stage-properties");
+  if (take) {
+    addRow(technical, "Media", take.kind || "placeholder");
+    addRow(technical, "Availability", take.available === false ? "Unavailable" : "Available");
+    addRow(technical, "Role", take.role || "Other");
+    addRow(technical, "Version", versionLabel(take));
+    for (const [key, value] of primitiveEntries(take.metadata, ["url", "title", "text", "description", "prompt", "alt", "poster"]).slice(0, 6)) addRow(technical, key.replaceAll("_", " "), value);
+  } else addRow(technical, "Take", "No take selected");
+  root.append(section("Technical", technical, { open: false }));
+
+  const source = el("dl", "stage-properties");
+  if (take) {
+    const takeActions = el("span", "stage-property__actions");
+    const copyId = iconButton("Copy take ID", "Copy");
+    copyId.addEventListener("click", () => onCopy(String(take.id), "Take ID copied."));
+    takeActions.append(copyId);
+    addRow(source, "Take ID", take.id, { code: true, actions: takeActions });
+    const sourceUrl = getTakeSourceUrl(take);
+    if (sourceUrl) {
+      const urlActions = el("span", "stage-property__actions");
+      const copy = iconButton("Copy source URL", "Copy");
+      copy.addEventListener("click", () => onCopy(sourceUrl, "Source URL copied."));
+      const openUrl = safeOpenUrl(sourceUrl);
+      const open = iconButton("Open source in new tab", "Open");
+      open.disabled = !openUrl;
+      open.addEventListener("click", () => window.open(openUrl, "_blank", "noopener,noreferrer"));
+      urlActions.append(copy, open);
+      addRow(source, "URL", sourceUrl, { code: true, actions: urlActions });
+    } else addRow(source, "URL", "No source URL");
+    for (const [key, value] of primitiveEntries(take.source, ["url"]).slice(0, 5)) addRow(source, key.replaceAll("_", " "), value, { code: true });
+  } else addRow(source, "Source", "No source available");
+  root.append(section("Source", source, { open: false }));
+
+  const message = el("p", `stage-operation${operationError ? " is-error" : ""}`, operationMessage);
+  message.setAttribute("role", operationError ? "alert" : "status");
+  root.append(message);
+}
+
+function renderDrawer(page, shot, onClose, onSave) {
+  const metadata = shot.metadata && typeof shot.metadata === "object" ? shot.metadata : {};
+  const backdrop = el("div", "stage-drawer-backdrop");
+  const drawer = el("aside", "stage-drawer");
+  drawer.setAttribute("aria-label", "Edit shot metadata");
+  const header = el("header", "stage-drawer__header");
+  header.append(el("div", "", "Edit shot metadata"));
+  const close = iconButton("Close metadata editor", "×");
+  close.addEventListener("click", onClose);
+  header.append(close);
+  const form = el("form", "stage-form");
+  const fields = [
+    ["Title", "title", firstValue(metadata.title, shot.title, shot.name, ""), "input"],
+    ["Narration", "narration", firstValue(metadata.narration, shot.narration, ""), "textarea"],
+    ["Notes", "notes", firstValue(metadata.notes, ""), "textarea"],
+  ];
+  const controls = {};
+  for (const [labelText, name, value, tag] of fields) {
+    const label = el("label", "stage-field");
+    label.append(el("span", "stage-field__label", labelText));
+    const control = el(tag, "stage-field__control");
+    control.name = name;
+    control.value = value;
+    if (tag === "textarea") control.rows = name === "narration" ? 6 : 4;
+    label.append(control);
+    form.append(label);
+    controls[name] = control;
+  }
+  const actions = el("div", "stage-drawer__actions");
+  const cancel = el("button", "stage-button", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", onClose);
+  const save = el("button", "stage-button stage-button--primary", "Save changes");
+  save.type = "submit";
+  actions.append(cancel, save);
+  form.append(actions);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    save.disabled = true;
+    onSave({ ...metadata, title: controls.title.value.trim(), narration: controls.narration.value.trim(), notes: controls.notes.value.trim() });
+  });
+  drawer.append(header, form);
+  backdrop.addEventListener("click", onClose);
+  page.append(backdrop, drawer);
+  requestAnimationFrame(() => drawer.querySelector("input")?.focus());
 }
 
 export function mount({ root, store, api }) {
   if (!root || !store) throw new Error("Stage requires root and store.");
-
   let destroyed = false;
   let optimisticTakeId = null;
   let operationMessage = "";
   let operationError = false;
+  let drawerOpen = false;
+  const shellInspector = document.getElementById("studio-inspector");
 
   const render = () => {
     if (destroyed) return;
-    const { snapshot, selection, shot, shotTakes, take } = selectedEntities(store, optimisticTakeId);
+    const entities = selectedEntities(store, optimisticTakeId);
+    const { state, snapshot, selection, shot, shotTakes, take } = entities;
+    const activeWorkspace = selection.workspace || state.workspace || "board";
     if (!shot) {
       optimisticTakeId = null;
       renderEmpty(root);
       return;
     }
-    if (optimisticTakeId && selection.takeId === optimisticTakeId) optimisticTakeId = null;
+    if (optimisticTakeId && sameId(selection.takeId, optimisticTakeId)) optimisticTakeId = null;
 
-    const page = el("section", "stage");
-    page.setAttribute("aria-label", "Stage preview and take inspector");
-
-    const header = el("header", "stage-header");
-    const heading = el("div");
-    heading.append(el("p", "stage-eyebrow", "Stage"), el("h2", "stage-title", shot.metadata?.title || shot.title || shot.name || `Shot ${shot.id}`));
-    const context = el("p", "stage-header__context", [selection.sceneId, shot.id].filter(Boolean).join(" · "));
-    header.append(heading, context);
-
-    const layout = el("div", "stage-layout");
-    const main = el("div", "stage-main");
-    const preview = el("div", "stage-preview");
-    preview.setAttribute("aria-live", "polite");
-    renderPreview(preview, take);
-
-    const transport = el("div", "stage-transport");
-    const previous = el("button", "stage-button", "Previous take");
-    previous.type = "button";
-    const next = el("button", "stage-button", "Next take");
-    next.type = "button";
-    const activeIndex = take ? shotTakes.findIndex((item) => item.id === take.id) : -1;
-    previous.disabled = activeIndex <= 0;
-    next.disabled = activeIndex < 0 || activeIndex >= shotTakes.length - 1;
     const choose = async (chosen) => {
-      if (!chosen || chosen.id === take?.id) return;
+      if (!chosen || sameId(chosen.id, take?.id)) return;
       optimisticTakeId = chosen.id;
       operationMessage = "Saving take choice…";
       operationError = false;
@@ -294,116 +399,93 @@ export function mount({ root, store, api }) {
       }
       render();
     };
+
+    const copy = async (value, successMessage) => {
+      try {
+        await copyText(value);
+        operationMessage = successMessage;
+        operationError = false;
+      } catch {
+        operationMessage = "Could not copy this value.";
+        operationError = true;
+      }
+      render();
+    };
+
+    const page = el("section", "stage");
+    page.setAttribute("aria-label", "Selected shot workspace");
+    const header = el("header", "stage-header");
+    const heading = el("div", "stage-header__heading");
+    const labelLine = el("div", "stage-header__label-line");
+    labelLine.append(el("span", "stage-eyebrow", shotLabel(shot, snapshot)), el("span", "stage-status-pill", shotStatus(shot, take)));
+    heading.append(labelLine, el("h1", "stage-title", shotTitle(shot)));
+    const context = el("p", "stage-header__context", [selection.sceneId, shot.id].filter(Boolean).join(" · "));
+    context.title = context.textContent;
+    header.append(heading, context);
+
+    const workspace = el("div", "stage-workspace");
+    const preview = el("div", "stage-preview");
+    preview.setAttribute("aria-live", "polite");
+    renderPreview(preview, take);
+    const transport = el("div", "stage-transport");
+    const activeIndex = take ? shotTakes.findIndex((item) => sameId(item.id, take.id)) : -1;
+    const previous = iconButton("Previous take", "←");
+    const next = iconButton("Next take", "→");
+    previous.disabled = activeIndex <= 0;
+    next.disabled = activeIndex < 0 || activeIndex >= shotTakes.length - 1;
     previous.addEventListener("click", () => choose(shotTakes[activeIndex - 1]));
     next.addEventListener("click", () => choose(shotTakes[activeIndex + 1]));
-    const position = el("span", "stage-transport__position", take ? `${activeIndex + 1} of ${shotTakes.length} · ${take.role || "Take"} · ${versionLabel(take)}` : "No takes");
-    position.setAttribute("aria-live", "polite");
-    transport.append(previous, position, next);
-    main.append(preview, transport);
+    const current = el("div", "stage-transport__position");
+    current.append(el("strong", "", take?.name || take?.role || "No take selected"), el("span", "", take ? `${activeIndex + 1} of ${shotTakes.length} · ${versionLabel(take)}` : "No variants"));
+    transport.append(previous, current, next);
+    const viewer = el("div", "stage-viewer");
+    viewer.append(preview, transport);
 
-    const inspector = el("aside", "stage-inspector");
-    inspector.setAttribute("aria-label", "Shot inspector");
-    inspector.append(el("h3", "stage-panel-title", "Shot notes"));
-    const form = el("form", "stage-form");
-    const metadata = shot.metadata && typeof shot.metadata === "object" ? shot.metadata : {};
-    const fields = [
-      ["Title", "title", metadata.title || shot.title || shot.name || "", "input"],
-      ["Narration", "narration", metadata.narration || shot.narration || "", "textarea"],
-      ["Notes", "notes", metadata.notes || "", "textarea"],
-    ];
-    const controls = {};
-    for (const [labelText, name, value, tag] of fields) {
-      const label = el("label", "stage-field");
-      label.append(el("span", "stage-field__label", labelText));
-      const control = el(tag, "stage-field__control");
-      control.name = name;
-      control.value = value;
-      if (tag === "textarea") control.rows = name === "narration" ? 5 : 3;
-      label.append(control);
-      form.append(label);
-      controls[name] = control;
-    }
-    const save = el("button", "stage-button stage-button--primary", "Save shot notes");
-    save.type = "submit";
-    form.append(save);
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      save.disabled = true;
-      operationMessage = "Saving shot notes…";
+    const browser = el("section", "stage-filmstrip");
+    const browserHeader = el("header", "stage-filmstrip__header");
+    browserHeader.append(el("h2", "", "Take variants"), el("span", "", `${shotTakes.length} ${shotTakes.length === 1 ? "take" : "takes"}`));
+    const contact = el("div", "stage-filmstrip__track");
+    contact.setAttribute("role", "list");
+    renderFilmstrip(contact, shotTakes, take?.id, choose);
+    browser.append(browserHeader, contact);
+    workspace.append(viewer, browser);
+    page.append(header, workspace);
+
+    const closeDrawer = () => { drawerOpen = false; render(); };
+    if (drawerOpen) renderDrawer(page, shot, closeDrawer, async (metadata) => {
+      operationMessage = "Saving shot metadata…";
       operationError = false;
-      const patch = { metadata: {
-        title: controls.title.value.trim(),
-        narration: controls.narration.value.trim(),
-        notes: controls.notes.value.trim(),
-      } };
       try {
-        await sendCommand({ api, store, type: "shot.update", payload: { shotId: shot.id, patch } });
-        operationMessage = "Shot notes saved.";
+        await sendCommand({ api, store, type: "shot.update", payload: { shotId: shot.id, patch: { metadata } } });
+        operationMessage = "Shot metadata saved.";
+        drawerOpen = false;
       } catch (error) {
-        operationMessage = error?.message || "Could not save shot notes.";
+        operationMessage = error?.message || "Could not save shot metadata.";
         operationError = true;
       }
       render();
     });
-    inspector.append(form);
-
-    if (take) {
-      inspector.append(el("h3", "stage-panel-title", "Take details"));
-      const details = el("div");
-      renderDetails(details, take);
-      inspector.append(details);
-      const sourceUrl = getTakeSourceUrl(take);
-      const sourceActions = el("div", "stage-source-actions");
-      const copy = el("button", "stage-button", "Copy source");
-      copy.type = "button";
-      copy.disabled = !sourceUrl;
-      copy.addEventListener("click", async () => {
-        try {
-          await copyText(sourceUrl);
-          operationMessage = "Source copied.";
-          operationError = false;
-        } catch {
-          operationMessage = "Could not copy source.";
-          operationError = true;
-        }
-        render();
-      });
-      const open = el("button", "stage-button", "Open source");
-      open.type = "button";
-      const openUrl = safeOpenUrl(sourceUrl);
-      open.disabled = !openUrl;
-      open.addEventListener("click", () => window.open(openUrl, "_blank", "noopener,noreferrer"));
-      sourceActions.append(copy, open);
-      inspector.append(sourceActions);
-    }
-
-    const status = el("p", `stage-status${operationError ? " is-error" : ""}`, operationMessage);
-    status.setAttribute("role", operationError ? "alert" : "status");
-    inspector.append(status);
-    layout.append(main, inspector);
-
-    const browser = el("section", "stage-browser");
-    browser.setAttribute("aria-labelledby", "stage-browser-title");
-    const browserTitle = el("h2", "stage-panel-title", "Takes and versions");
-    browserTitle.id = "stage-browser-title";
-    browser.append(browserTitle);
-    const contact = el("div", "stage-contact");
-    if (shotTakes.length) renderContactSheet(contact, shotTakes, take?.id, choose);
-    else contact.append(el("p", "stage-contact__empty", "No takes exist for this shot yet."));
-    browser.append(contact);
-
-    page.append(header, layout, browser);
     root.replaceChildren(page);
+
+    if (activeWorkspace === "stage") {
+      renderInspector(shellInspector, {
+        shot, take, snapshot, operationMessage, operationError,
+        onEdit: () => { drawerOpen = true; render(); },
+        onCopy: copy,
+      });
+    } else {
+      shellInspector?.classList.remove("stage-selected-inspector");
+    }
   };
 
   const unsubscribe = typeof store.subscribe === "function" ? store.subscribe(render) : null;
   render();
-
   return {
     destroy() {
       if (destroyed) return;
       destroyed = true;
       if (typeof unsubscribe === "function") unsubscribe();
+      shellInspector?.classList.remove("stage-selected-inspector");
       root.replaceChildren();
     },
   };
