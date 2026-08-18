@@ -1,6 +1,4 @@
 import {
-  CARD_HEIGHT,
-  CARD_WIDTH,
   clampZoom,
   defaultNodes,
   fitTransform,
@@ -46,6 +44,15 @@ function selectShot(store, shotId) {
 function makeRequestId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return `canvas-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function statusFor(shot, take) {
+  const value = String(first(shot.status, take?.status, "draft")).toLowerCase();
+  return STATUS_ORDER.includes(value) ? value : "draft";
+}
+
+function sceneFor(shot) {
+  return String(first(shot.sceneTitle, shot.sceneName, shot.sceneId, shot.scene_id, "Main scene"));
 }
 
 export function resolveCanvasTaskId(snapshot, location = globalThis.location) {
@@ -97,45 +104,80 @@ function mediaUrl(shot, take) {
   );
 }
 
+function laneDescriptors(shots, nodes) {
+  if (!shots.length || shots.length > 18) return [];
+  const groups = new Map();
+  shots.forEach((shot, index) => {
+    const label = sceneFor(shot);
+    const key = String(first(shot.sceneId, shot.scene_id, label));
+    const group = groups.get(key) ?? { key, label, nodes: [] };
+    group.nodes.push(nodes[index]);
+    groups.set(key, group);
+  });
+  // Lanes are useful only when a scene occupies a contiguous region. Dense
+  // contact sheets remain clean rather than drawing overlapping scene boxes.
+  return [...groups.values()].map((group) => {
+    const left = Math.min(...group.nodes.map((node) => node.x));
+    const top = Math.min(...group.nodes.map((node) => node.y));
+    const right = Math.max(...group.nodes.map((node) => node.x + node.width));
+    const bottom = Math.max(...group.nodes.map((node) => node.y + node.height));
+    return { ...group, x: left - 16, y: top - 38, width: right - left + 32, height: bottom - top + 54 };
+  });
+}
+
 export function mount({ root, store, api }) {
   if (!root || !store || !api?.command) throw new Error("Canvas mount requires root, store, and api.command");
 
   const shell = element("section", "canvas-board");
+  shell.dataset.canvasBoard = "production";
   shell.setAttribute("aria-label", "Spatial shot board");
+
   const toolbar = element("header", "canvas-toolbar");
+  toolbar.dataset.canvasToolbar = "primary";
   const titleWrap = element("div", "canvas-toolbar__title");
-  titleWrap.append(element("h2", "canvas-toolbar__heading", "Canvas Board"));
+  const heading = element("h2", "canvas-toolbar__heading", "Canvas");
   const count = element("span", "canvas-toolbar__count");
-  titleWrap.append(count);
+  titleWrap.append(heading, count);
+
+  const statusSummary = element("ul", "canvas-status-summary");
+  statusSummary.setAttribute("aria-label", "Shot status summary");
 
   const controls = element("div", "canvas-toolbar__controls");
-  const fitButton = element("button", "canvas-button", "Fit content");
+  const fitButton = element("button", "canvas-button canvas-button--primary", "Fit");
   fitButton.type = "button";
+  fitButton.title = "Fit shots in the available canvas";
   const resetButton = element("button", "canvas-button", "Reset layout");
   resetButton.type = "button";
+  const zoomGroup = element("div", "canvas-zoom-controls");
+  zoomGroup.setAttribute("aria-label", "Canvas zoom controls");
+  const zoomOutButton = element("button", "canvas-zoom-controls__button", "−");
+  zoomOutButton.type = "button";
+  zoomOutButton.setAttribute("aria-label", "Zoom out");
   const zoomLabel = element("output", "canvas-zoom", "100%");
   zoomLabel.setAttribute("aria-live", "polite");
-  controls.append(fitButton, resetButton, zoomLabel);
-  toolbar.append(titleWrap, controls);
+  const zoomInButton = element("button", "canvas-zoom-controls__button", "+");
+  zoomInButton.type = "button";
+  zoomInButton.setAttribute("aria-label", "Zoom in");
+  zoomGroup.append(zoomOutButton, zoomLabel, zoomInButton);
+  controls.append(fitButton, resetButton, zoomGroup);
+  toolbar.append(titleWrap, statusSummary, controls);
 
   const viewport = element("div", "canvas-viewport");
   viewport.tabIndex = 0;
-  viewport.setAttribute("aria-label", "Shot canvas. Drag background to pan and use the wheel to zoom.");
+  viewport.dataset.canvasViewport = "interactive";
+  viewport.setAttribute("aria-label", "Shot canvas. Drag the background to pan and use the wheel to zoom.");
   const world = element("div", "canvas-world");
-  viewport.append(world);
+  const empty = element("div", "canvas-empty");
+  empty.append(
+    element("strong", "canvas-empty__title", "No shots on this canvas"),
+    element("span", "canvas-empty__copy", "Shots appear here when they are added to the production."),
+  );
+  viewport.append(world, empty);
 
-  const footer = element("footer", "canvas-footer");
-  const legend = element("ul", "canvas-legend");
-  legend.setAttribute("aria-label", "Shot status legend");
-  STATUS_ORDER.forEach((status) => {
-    const item = element("li", "canvas-legend__item");
-    const dot = element("span", `canvas-status canvas-status--${status}`);
-    dot.setAttribute("aria-hidden", "true");
-    item.append(dot, document.createTextNode(status[0].toUpperCase() + status.slice(1)));
-    legend.append(item);
-  });
-  footer.append(legend, element("p", "canvas-help", "Drag cards to arrange · Arrow keys nudge · Enter selects"));
-  shell.append(toolbar, viewport, footer);
+  const canvasHint = element("div", "canvas-hint", "Drag to arrange · Scroll to zoom");
+  canvasHint.setAttribute("aria-hidden", "true");
+  viewport.append(canvasHint);
+  shell.append(toolbar, viewport);
   root.replaceChildren(shell);
 
   let transform = { x: 42, y: 42, scale: 1 };
@@ -153,11 +195,18 @@ export function mount({ root, store, api }) {
     world.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`;
     zoomLabel.value = `${Math.round(transform.scale * 100)}%`;
     zoomLabel.textContent = zoomLabel.value;
+    viewport.dataset.zoom = String(Math.round(transform.scale * 100));
   }
 
   function fit() {
+    if (!nodes.length) return;
     transform = fitTransform(nodes, viewport.clientWidth, viewport.clientHeight);
     applyTransform();
+  }
+
+  function zoomFromCenter(factor) {
+    const rect = viewport.getBoundingClientRect();
+    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, transform.scale * factor);
   }
 
   function updateSelection() {
@@ -167,14 +216,19 @@ export function mount({ root, store, api }) {
       const selected = String(shotId) === String(selectedId);
       card.classList.toggle("is-selected", selected);
       card.setAttribute("aria-selected", String(selected));
+      card.dataset.selected = String(selected);
     });
   }
 
   function createCard(shot, node, take, index) {
-    const status = String(first(shot.status, take?.status, "draft")).toLowerCase();
+    const status = statusFor(shot, take);
+    const scene = sceneFor(shot);
     const card = element("article", "canvas-card");
     card.dataset.shotId = String(shot.id);
     card.dataset.nodeId = String(node.id);
+    card.dataset.shotIndex = String(index + 1);
+    card.dataset.status = status;
+    card.dataset.scene = scene;
     card.tabIndex = 0;
     card.setAttribute("role", "option");
     card.setAttribute("aria-label", `Shot ${index + 1}: ${first(shot.title, shot.name, "Untitled shot")}`);
@@ -201,24 +255,67 @@ export function mount({ root, store, api }) {
       media.append(element("span", "canvas-card__placeholder", "No media yet"));
     }
 
+    const frameIndex = element("span", "canvas-card__frame-index", String(index + 1).padStart(2, "0"));
+    frameIndex.setAttribute("aria-hidden", "true");
+    const duration = element("span", "canvas-card__duration", formatDuration(first(shot.duration, take?.duration)));
+    media.append(frameIndex, duration);
+
     const body = element("div", "canvas-card__body");
-    const eyebrow = element("div", "canvas-card__eyebrow");
-    eyebrow.append(
-      element("span", "canvas-card__index", `SHOT ${String(index + 1).padStart(2, "0")}`),
-      element("span", `canvas-card__status canvas-card__status--${status}`, status),
-    );
+    const titleRow = element("div", "canvas-card__title-row");
     const title = element("h3", "canvas-card__title", first(shot.title, shot.name, `Shot ${index + 1}`));
+    const statusBadge = element("span", `canvas-card__status canvas-card__status--${status}`, status);
+    titleRow.append(title, statusBadge);
     const meta = element("div", "canvas-card__meta");
     meta.append(
-      element("span", "canvas-card__scene", first(shot.sceneTitle, shot.sceneName, shot.sceneId, "Scene")),
-      element("span", "canvas-card__duration", formatDuration(first(shot.duration, take?.duration))),
+      element("span", "canvas-card__index", `SHOT ${String(index + 1).padStart(2, "0")}`),
+      element("span", "canvas-card__scene", scene),
     );
-    body.append(eyebrow, title, meta);
+    body.append(titleRow, meta);
     card.append(media, body);
 
     card.addEventListener("pointerdown", onCardPointerDown);
     card.addEventListener("keydown", onCardKeyDown);
     return card;
+  }
+
+  function renderStatusSummary(takes) {
+    const totals = new Map(STATUS_ORDER.map((status) => [status, 0]));
+    shots.forEach((shot) => {
+      const status = statusFor(shot, takeForShot(shot, takes));
+      totals.set(status, totals.get(status) + 1);
+    });
+    const fragment = document.createDocumentFragment();
+    STATUS_ORDER.forEach((status) => {
+      const total = totals.get(status);
+      if (!total) return;
+      const item = element("li", "canvas-status-summary__item", String(total));
+      item.dataset.status = status;
+      item.title = `${total} ${status}`;
+      item.setAttribute("aria-label", `${total} ${status}`);
+      item.prepend(element("span", `canvas-status canvas-status--${status}`));
+      fragment.append(item);
+    });
+    statusSummary.replaceChildren(fragment);
+  }
+
+  function renderLanes(fragment) {
+    laneDescriptors(shots, nodes).forEach((lane, index) => {
+      const section = element("section", "canvas-lane");
+      section.dataset.sceneId = lane.key;
+      section.dataset.sceneIndex = String(index + 1);
+      section.dataset.shotCount = String(lane.nodes.length);
+      section.setAttribute("aria-label", `${lane.label}, ${lane.nodes.length} shots`);
+      section.style.width = `${lane.width}px`;
+      section.style.height = `${lane.height}px`;
+      section.style.transform = `translate(${lane.x}px, ${lane.y}px)`;
+      const label = element("div", "canvas-lane__label");
+      label.append(
+        element("span", "canvas-lane__name", lane.label),
+        element("span", "canvas-lane__count", `${lane.nodes.length} shot${lane.nodes.length === 1 ? "" : "s"}`),
+      );
+      section.append(label);
+      fragment.append(section);
+    });
   }
 
   function render() {
@@ -229,7 +326,8 @@ export function mount({ root, store, api }) {
     const savedNodes = Array.isArray(snapshot.canvas?.nodes)
       ? snapshot.canvas.nodes
       : Object.values(snapshot.canvas?.nodes ?? {});
-    nodes = resolveNodes(shots, savedNodes).map((node) => {
+    const layoutOptions = { viewportWidth: viewport.clientWidth, viewportHeight: viewport.clientHeight };
+    nodes = resolveNodes(shots, savedNodes, layoutOptions).map((node) => {
       const optimistic = optimisticPositions.get(String(node.id));
       if (!optimistic) return node;
       if (node.x === optimistic.x && node.y === optimistic.y) {
@@ -239,9 +337,14 @@ export function mount({ root, store, api }) {
       return { ...node, ...optimistic };
     });
     count.textContent = `${shots.length} shot${shots.length === 1 ? "" : "s"}`;
+    shell.dataset.shotCount = String(shots.length);
+    shell.dataset.layoutMode = shots.length > 12 ? "contact-sheet" : "filmstrip";
+    empty.hidden = shots.length > 0;
+    renderStatusSummary(takes);
 
     const fragment = document.createDocumentFragment();
     cards = new Map();
+    if (shots.length) renderLanes(fragment);
     shots.forEach((shot, index) => {
       const node = nodes[index];
       const card = createCard(shot, node, takeForShot(shot, takes), index);
@@ -341,10 +444,11 @@ export function mount({ root, store, api }) {
     const py = clientY - rect.top;
     const worldX = (px - origin.x) / origin.scale;
     const worldY = (py - origin.y) / origin.scale;
+    const scale = clampZoom(nextScale);
     transform = {
-      scale: clampZoom(nextScale),
-      x: px - worldX * clampZoom(nextScale),
-      y: py - worldY * clampZoom(nextScale),
+      scale,
+      x: px - worldX * scale,
+      y: py - worldY * scale,
     };
     applyTransform();
   }
@@ -390,8 +494,25 @@ export function mount({ root, store, api }) {
     zoomAt(event.clientX, event.clientY, transform.scale * Math.exp(-event.deltaY * speed));
   }
 
+  function onViewportKeyDown(event) {
+    if (event.target !== viewport) return;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      zoomFromCenter(1.16);
+    } else if (event.key === "-" || event.key === "_") {
+      event.preventDefault();
+      zoomFromCenter(1 / 1.16);
+    } else if (event.key.toLowerCase() === "f" || event.key === "0") {
+      event.preventDefault();
+      fit();
+    }
+  }
+
   async function resetLayout() {
-    const defaults = defaultNodes(shots);
+    const defaults = defaultNodes(shots, {
+      viewportWidth: viewport.clientWidth,
+      viewportHeight: viewport.clientHeight,
+    });
     const pending = [];
     defaults.forEach((position, index) => {
       const entry = cards.get(String(shots[index].id));
@@ -407,8 +528,11 @@ export function mount({ root, store, api }) {
   viewport.addEventListener("pointerup", onPointerEnd);
   viewport.addEventListener("pointercancel", onPointerEnd);
   viewport.addEventListener("wheel", onWheel, { passive: false });
+  viewport.addEventListener("keydown", onViewportKeyDown);
   fitButton.addEventListener("click", fit);
   resetButton.addEventListener("click", resetLayout);
+  zoomOutButton.addEventListener("click", () => zoomFromCenter(1 / 1.16));
+  zoomInButton.addEventListener("click", () => zoomFromCenter(1.16));
   const unsubscribe = store.subscribe?.(render) ?? (() => {});
   render();
 
@@ -421,6 +545,7 @@ export function mount({ root, store, api }) {
       viewport.removeEventListener("pointerup", onPointerEnd);
       viewport.removeEventListener("pointercancel", onPointerEnd);
       viewport.removeEventListener("wheel", onWheel);
+      viewport.removeEventListener("keydown", onViewportKeyDown);
       fitButton.removeEventListener("click", fit);
       resetButton.removeEventListener("click", resetLayout);
       root.replaceChildren();
