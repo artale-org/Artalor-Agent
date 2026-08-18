@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#090a0c">
+    <meta name="description" content="Artalor Studio — an agentic production workspace for cinematic video creation.">
+    <title>Studio · Artalor</title>
+    <link rel="stylesheet" href="studio/css/tokens.css">
+    <link rel="stylesheet" href="studio/css/shell.css">
+    <link rel="stylesheet" href="studio/css/canvas.css">
+    <link rel="stylesheet" href="studio/css/stage.css">
+    <link rel="stylesheet" href="studio/css/compose.css">
+    <link rel="stylesheet" href="studio/css/copilot.css">
+    <link rel="stylesheet" href="studio/css/activity.css">
+</head>
+<body>
+    <a class="skip-link" href="#canvas-mount">Skip to workspace</a>
+
+    <div class="studio-shell" data-copilot-open="true">
+        <aside class="global-rail" aria-label="Global navigation">
+            <a class="brand-mark" href="./" aria-label="Artalor home">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 19H3L12 2Z"/><path d="m8.2 14 3.8-7 3.8 7H8.2Z"/></svg>
+            </a>
+            <nav class="rail-nav" aria-label="Studio destinations">
+                <a class="rail-action is-active" href="#canvas-mount" aria-current="page" aria-label="Studio" data-tooltip="Studio">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+                </a>
+                <a class="rail-action" href="#library" aria-label="Asset library" data-tooltip="Library">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 18.5v-13Z"/><path d="m7 16 3.2-3.5 2.4 2.4 1.8-1.9 2.6 3M8 8.5h.01"/></svg>
+                </a>
+                <button class="rail-action" type="button" aria-label="Search projects" data-tooltip="Search">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+                </button>
+            </nav>
+            <div class="rail-footer">
+                <button class="rail-action" type="button" aria-label="Open notifications" data-tooltip="Notifications">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></svg>
+                    <span class="notification-dot" aria-label="2 unread notifications"></span>
+                </button>
+                <button class="avatar-button" type="button" aria-label="Open account menu">AR</button>
+            </div>
+        </aside>
+
+        <header class="context-bar" aria-label="Project context">
+            <div id="studio-project-select" class="project-picker-mount mount-surface" data-mount="project-picker">
+                <button class="project-picker" type="button" aria-haspopup="menu" aria-expanded="false">
+                    <span class="project-avatar" aria-hidden="true">N</span>
+                    <span class="breadcrumb">
+                        <span class="breadcrumb-parent">Projects</span>
+                        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+                        <strong>Northstar launch</strong>
+                    </span>
+                    <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                </button>
+            </div>
+
+            <nav class="mode-switcher" aria-label="Workspace mode" role="tablist">
+                <button class="mode-tab is-active" id="board-tab" type="button" role="tab" aria-selected="true" aria-controls="workspace-board" data-workspace="board" aria-pressed="true">Board</button>
+                <button class="mode-tab" id="stage-tab" type="button" role="tab" aria-selected="false" aria-controls="workspace-stage" data-workspace="stage" aria-pressed="false">Stage</button>
+                <button class="mode-tab" id="compose-tab" type="button" role="tab" aria-selected="false" aria-controls="workspace-compose" data-workspace="compose" aria-pressed="false">Compose</button>
+            </nav>
+
+            <div class="context-actions">
+                <span class="save-state" role="status"><span aria-hidden="true"></span>Saved</span>
+                <button class="icon-button mobile-panel-trigger" type="button" aria-label="Open production navigator" aria-controls="production-navigator" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+                </button>
+                <button class="button button-secondary" type="button">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0-12 4 4m-4-4L8 7M5 13v6h14v-6"/></svg>
+                    Share
+                </button>
+                <button class="button button-primary" type="button">Render</button>
+            </div>
+        </header>
+
+        <aside id="production-navigator" class="production-navigator" aria-label="Production navigator">
+            <div class="panel-heading">
+                <div>
+                    <span class="eyebrow">Production</span>
+                    <h1>Northstar launch</h1>
+                </div>
+                <button class="icon-button" type="button" aria-label="Production menu">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+                </button>
+            </div>
+            <div id="studio-outline" class="navigator-mount mount-surface" data-mount="navigator">
+                <div class="navigator-tabs" role="tablist" aria-label="Production resources">
+                    <button class="navigator-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="outline-view">Outline</button>
+                    <button class="navigator-tab" type="button" role="tab" aria-selected="false" aria-controls="takes-view">Takes</button>
+                    <button class="navigator-tab" type="button" role="tab" aria-selected="false" aria-controls="library-view">Library</button>
+                </div>
+                <section id="outline-view" class="navigator-view" role="tabpanel" aria-label="Outline">
+                    <div class="navigator-section-label"><span>Sequence</span><button type="button" aria-label="Add scene">+</button></div>
+                    <ol class="scene-list">
+                        <li class="scene-item is-active">
+                            <button type="button" aria-current="true"><span class="scene-index">01</span><span><strong>The signal</strong><small>3 shots · 0:08</small></span><span class="scene-status">Ready</span></button>
+                        </li>
+                        <li class="scene-item"><button type="button"><span class="scene-index">02</span><span><strong>Built for motion</strong><small>4 shots · 0:12</small></span><span class="scene-status">Draft</span></button></li>
+                        <li class="scene-item"><button type="button"><span class="scene-index">03</span><span><strong>Northstar</strong><small>2 shots · 0:06</small></span><span class="scene-status">Draft</span></button></li>
+                    </ol>
+                    <div class="navigator-loading" aria-label="Loading production metadata">
+                        <span class="skeleton skeleton-line"></span>
+                        <span class="skeleton skeleton-line is-short"></span>
+                    </div>
+                </section>
+            </div>
+        </aside>
+
+        <main class="workspace">
+            <section id="canvas-mount" class="workspace-panel canvas-mount is-active" role="tabpanel" tabindex="-1" aria-labelledby="board-tab" data-mount="canvas">
+                <div id="workspace-board" class="board-mount mount-surface" data-mount="board">
+                        <div class="workspace-toolbar" aria-label="Board tools">
+                            <div class="tool-group" role="group" aria-label="Editing tools">
+                                <button class="icon-button is-active" type="button" aria-label="Select tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 3 13 9-6 2-3 6L6 3Z"/></svg></button>
+                                <button class="icon-button" type="button" aria-label="Comment tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a3 3 0 0 1-3 3H9l-5 3V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8Z"/></svg></button>
+                            </div>
+                            <div class="board-title"><span class="presence-stack"><i></i><i></i></span><span>Scene 01</span><small>3 collaborators</small></div>
+                            <div class="tool-group" role="group" aria-label="Canvas zoom">
+                                <button class="icon-button" type="button" aria-label="Zoom out">−</button><button class="zoom-value" type="button">72%</button><button class="icon-button" type="button" aria-label="Zoom in">+</button>
+                            </div>
+                        </div>
+                        <div class="canvas-placeholder">
+                            <div class="canvas-grid" aria-hidden="true"></div>
+                            <article class="shot-card shot-card-primary">
+                                <div class="shot-preview">
+                                    <div class="frame-art" aria-hidden="true"><span class="frame-orbit"></span><span class="frame-horizon"></span></div>
+                                    <span class="shot-duration">00:03.2</span>
+                                </div>
+                                <div class="shot-meta"><span><small>SHOT 01A</small><strong>Signal in the dark</strong></span><button class="icon-button" type="button" aria-label="Open shot menu">•••</button></div>
+                            </article>
+                            <article class="shot-card shot-card-secondary" aria-label="Shot 01B placeholder">
+                                <div class="shot-preview skeleton-card"><span class="skeleton skeleton-block"></span></div>
+                                <div class="shot-meta"><span><small>SHOT 01B</small><strong>Generating treatment</strong></span></div>
+                            </article>
+                            <div class="canvas-empty empty-state">
+                                <span class="empty-state-icon" aria-hidden="true">+</span>
+                                <strong>Add the next beat</strong>
+                                <span>Drop media or generate a shot</span>
+                                <button class="button button-secondary" type="button">Add shot</button>
+                            </div>
+                        </div>
+                    </div>
+            </section>
+            <section id="stage-panel" class="workspace-panel" role="tabpanel" aria-labelledby="stage-tab" hidden>
+                <div id="workspace-stage" class="stage-mount mount-surface" data-mount="stage">
+                    <div class="mount-placeholder"><span class="mount-kicker">Stage</span><strong>Preview surface ready</strong><small>Playback controls will mount here.</small></div>
+                </div>
+            </section>
+            <section id="compose-panel" class="workspace-panel" role="tabpanel" aria-labelledby="compose-tab" hidden>
+                <div id="workspace-compose" class="compose-mount mount-surface" data-mount="compose">
+                    <div class="mount-placeholder"><span class="mount-kicker">Compose</span><strong>Timeline surface ready</strong><small>Editorial tracks will mount here.</small></div>
+                </div>
+            </section>
+        </main>
+
+        <aside class="inspector" aria-label="Inspector">
+            <div class="panel-heading compact">
+                <div><span class="eyebrow">Selected</span><h2>Shot 01A</h2></div>
+                <button class="icon-button" type="button" aria-label="Close inspector"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+            </div>
+            <div id="studio-inspector" class="inspector-mount mount-surface" data-mount="inspector">
+                <div class="inspector-preview"><span>16:9</span><div class="mini-frame" aria-hidden="true"></div></div>
+                <div class="inspector-section">
+                    <div class="section-heading"><strong>Direction</strong><button type="button">Reset</button></div>
+                    <label for="prompt-placeholder">Visual prompt</label>
+                    <div id="prompt-placeholder" class="field-placeholder">A quiet orbital horizon emerges through deep shadow, precise reflections, slow cinematic push…</div>
+                </div>
+                <div class="inspector-section">
+                    <div class="property-row"><span>Duration</span><strong>3.2 s</strong></div>
+                    <div class="property-row"><span>Motion</span><strong>Slow push</strong></div>
+                    <div class="property-row"><span>Model</span><strong>Director v2</strong></div>
+                </div>
+                <div class="inspector-error error-surface" role="status" hidden>
+                    <strong>Preview unavailable</strong><span>Keep editing while we reconnect.</span><button type="button">Retry</button>
+                </div>
+            </div>
+        </aside>
+
+        <aside class="copilot-rail" aria-label="Artalor Copilot" data-panel-state="open">
+            <div class="copilot-heading">
+                <div class="copilot-identity"><span class="copilot-glyph" aria-hidden="true">A</span><span><strong>Artalor Copilot</strong><small>Production aware</small></span></div>
+                <button class="icon-button" id="copilot-toggle" type="button" aria-label="Toggle Copilot" aria-controls="studio-copilot" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+            </div>
+            <div id="studio-copilot" class="copilot-mount mount-surface" data-mount="copilot">
+                <div class="copilot-intro"><span class="copilot-pulse" aria-hidden="true"></span><p>I’m tracking your outline, selected shot, and current render. Ask me to shape the scene or handle production work.</p></div>
+                <div class="suggestion-list" aria-label="Suggested prompts">
+                    <button type="button">Make this opening feel more precise</button>
+                    <button type="button">Find continuity issues</button>
+                    <button type="button">Draft two alternate beats</button>
+                </div>
+            </div>
+        </aside>
+
+        <footer class="production-dock" aria-label="Production controls">
+            <section class="job-shelf" aria-label="Jobs and activity">
+                <div id="studio-jobs" class="jobs-mount mount-surface" data-mount="jobs">
+                    <button class="job-summary" type="button" aria-expanded="false">
+                        <span class="job-progress" aria-hidden="true"><i></i></span>
+                        <span><strong>Generating shot 01B</strong><small>Director v2 · 68%</small></span>
+                    </button>
+                </div>
+                <div id="studio-activity" class="activity-mount mount-surface" data-mount="activity">
+                    <button class="activity-button" type="button" aria-label="Open activity" aria-haspopup="dialog"><span class="activity-indicator" aria-hidden="true"></span>Activity <kbd>⌘J</kbd></button>
+                </div>
+            </section>
+            <div id="composer-mount" class="composer-mount mount-surface" data-mount="composer">
+                <form class="action-composer" action="#" aria-label="Copilot action composer">
+                    <button class="icon-button" type="button" aria-label="Attach media"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 12-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-9.5 9.5a2 2 0 0 1-3-3L15 7"/></svg></button>
+                    <label class="sr-only" for="action-prompt">Ask Artalor to edit or create</label>
+                    <textarea id="action-prompt" rows="1" placeholder="Ask Artalor to edit, generate, or review…"></textarea>
+                    <button class="composer-context" type="button" aria-label="Composer context">Scene 01 <span>⌄</span></button>
+                    <button class="send-button" type="submit" aria-label="Send instruction"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14-8-4 16-3-6-7-2Z"/></svg></button>
+                </form>
+            </div>
+        </footer>
+    </div>
+
+    <div id="studio-loading" class="studio-state-overlay" role="status" aria-label="Loading Studio project" hidden>
+        <span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line is-short"></span>
+    </div>
+    <div id="studio-empty" class="studio-state-overlay empty-state" hidden>
+        <span class="empty-state-icon" aria-hidden="true">+</span><strong>No production selected</strong><span>Choose a project to begin.</span>
+    </div>
+    <div id="studio-toast" class="toast-mount" data-mount="toast" aria-live="polite" aria-atomic="true" hidden></div>
+    <div id="studio-error" class="error-mount" data-mount="error" aria-live="assertive" hidden></div>
+
+    <dialog id="studio-modal" class="studio-modal" aria-labelledby="studio-modal-title">
+        <form method="dialog">
+            <span class="modal-eyebrow">Artalor Studio</span>
+            <h2 id="studio-modal-title">Confirm production action</h2>
+            <p>Review the affected shots and rendering cost before continuing.</p>
+            <div class="modal-actions"><button class="button button-secondary" value="cancel">Cancel</button><button class="button button-primary" value="confirm">Continue</button></div>
+        </form>
+    </dialog>
+
+    <script type="module" src="studio/app.js"></script>
+</body>
+</html>
