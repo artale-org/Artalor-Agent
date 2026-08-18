@@ -1,0 +1,157 @@
+.activity-list,
+.job-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity-item {
+  position: relative;
+  border-bottom: 1px solid var(--studio-border, #30343b);
+}
+
+.activity-item::before {
+  position: absolute;
+  top: 1.15rem;
+  left: 0.15rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--studio-muted, #79808b);
+  content: "";
+}
+
+.activity-item[data-source="edit"]::before { background: var(--studio-accent, #9f8cff); }
+.activity-item[data-source="agent"]::before { background: #50b7a5; }
+.activity-item[data-source="workflow"]::before { background: #e7ad56; }
+.activity-item[data-status="error"]::before,
+.activity-item[data-status="failed"]::before { background: #df6671; }
+
+.activity-item__content {
+  display: grid;
+  width: 100%;
+  gap: 0.28rem;
+  padding: 0.8rem 0.35rem 0.8rem 1.15rem;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+button.activity-item__content { cursor: pointer; }
+button.activity-item__content:hover,
+button.activity-item__content:focus-visible {
+  border-radius: 0.35rem;
+  background: color-mix(in srgb, var(--studio-accent, #9f8cff) 12%, transparent);
+  outline: none;
+}
+
+.activity-item__title {
+  color: var(--studio-text, #f1f2f4);
+  font-size: 0.82rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.activity-item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--studio-muted, #9298a2);
+  font-size: 0.68rem;
+}
+
+.activity-item__source,
+.job-status {
+  padding: 0.1rem 0.36rem;
+  border: 1px solid var(--studio-border, #3a3f47);
+  border-radius: 999px;
+  font-size: 0.62rem;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+
+.activity-item__detail,
+.job-item__detail {
+  margin: 0;
+  overflow: hidden;
+  color: var(--studio-muted, #a4a9b1);
+  font-size: 0.73rem;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+}
+
+.activity-progress {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--studio-border, #353a42);
+  border-radius: 0.55rem;
+  background: var(--studio-panel-raised, #202329);
+}
+
+.activity-progress__header,
+.job-item__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.75rem;
+}
+
+.activity-progress__track {
+  height: 0.28rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--studio-track, #373c44);
+}
+
+.activity-progress__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--studio-accent, #9f8cff);
+  transition: width 180ms ease-out;
+}
+
+.activity-progress[data-status="complete"] .activity-progress__fill,
+.activity-progress[data-status="completed"] .activity-progress__fill,
+.activity-progress[data-status="success"] .activity-progress__fill { background: #55b98d; }
+
+.activity-progress[data-status="error"] .activity-progress__fill,
+.activity-progress[data-status="failed"] .activity-progress__fill { background: #df6671; }
+
+.job-list { gap: 0.55rem; }
+.job-item {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.7rem;
+  border: 1px solid var(--studio-border, #353a42);
+  border-radius: 0.5rem;
+  background: var(--studio-panel-raised, #202329);
+}
+.job-item .activity-progress { padding: 0; border: 0; background: transparent; }
+.job-item .activity-progress__header { display: none; }
+.job-item[data-status="running"] .job-status { color: #e7ad56; }
+.job-item[data-status="complete"] .job-status,
+.job-item[data-status="completed"] .job-status,
+.job-item[data-status="success"] .job-status { color: #55b98d; }
+.job-item[data-status="error"] .job-status,
+.job-item[data-status="failed"] .job-status { color: #df6671; }
+
+.activity-empty {
+  margin: 0;
+  padding: 1rem 0.5rem;
+  color: var(--studio-muted, #9298a2);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-progress__fill { transition: none; }
+}
