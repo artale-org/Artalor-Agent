@@ -1,0 +1,316 @@
+.copilot {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    overflow-y: auto;
+    color: var(--color-text-primary);
+    background: var(--color-surface-0);
+}
+
+.copilot-heading,
+.copilot-plan-card__header,
+.copilot-plan-card__actions {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-2);
+}
+
+.copilot-heading h2,
+.copilot-runs-heading {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: var(--weight-semibold);
+}
+
+.copilot-heading p,
+.copilot-auto-help,
+.copilot-composer__help,
+.copilot-feedback,
+.copilot-plan-card__time,
+.copilot-cost,
+.copilot-context-empty {
+    margin: var(--space-1) 0 0;
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xs);
+}
+
+.copilot-modes,
+.copilot-context,
+.copilot-plan-card__entities {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+}
+
+.copilot-mode,
+.copilot-entity-ref,
+.copilot-context-chip,
+.copilot-status {
+    min-height: 1.75rem;
+    padding: var(--space-1) var(--space-2);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-pill);
+    color: var(--color-text-secondary);
+    background: transparent;
+    font-size: var(--text-xs);
+}
+
+button.copilot-mode,
+button.copilot-entity-ref {
+    cursor: pointer;
+    transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
+}
+
+button.copilot-mode:hover,
+button.copilot-entity-ref:hover,
+.copilot-mode[aria-pressed="true"] {
+    color: var(--color-text-primary);
+    background: var(--color-surface-hover);
+}
+
+.copilot-mode[aria-pressed="true"] {
+    border-color: var(--color-line-strong);
+}
+
+.copilot-mode:disabled {
+    color: var(--color-text-disabled);
+    cursor: not-allowed;
+}
+
+.copilot-auto-help {
+    margin: calc(var(--space-2) * -1) 0 0;
+}
+
+.copilot-context {
+    padding-bottom: var(--space-2);
+    border-bottom: 1px solid var(--color-line-subtle);
+}
+
+.copilot-composer {
+    display: grid;
+    gap: var(--space-2);
+}
+
+.copilot-composer label,
+.copilot-operations legend {
+    color: var(--color-text-secondary);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+}
+
+.copilot-composer textarea {
+    width: 100%;
+    min-height: 6.25rem;
+    resize: vertical;
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    outline: none;
+    color: var(--color-text-primary);
+    background: var(--color-surface-1);
+    line-height: 1.5;
+    transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.copilot-composer textarea:focus {
+    border-color: var(--color-line-strong);
+}
+
+.copilot-composer textarea::placeholder {
+    color: var(--color-text-tertiary);
+}
+
+.copilot-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2rem;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+    transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+
+.copilot-button--primary {
+    color: var(--color-text-inverse);
+    background: var(--color-surface-strong);
+}
+
+.copilot-button--quiet {
+    color: var(--color-text-secondary);
+    background: transparent;
+}
+
+.copilot-button:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
+}
+
+.copilot-button--primary:hover:not(:disabled) {
+    color: var(--color-text-inverse);
+    background: var(--color-text-secondary);
+}
+
+.copilot-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.copilot-composer > .copilot-button {
+    justify-self: end;
+}
+
+.copilot-feedback[data-error="true"] {
+    color: var(--color-text-primary);
+    padding: var(--space-2);
+    border: 1px solid var(--color-line-strong);
+    border-radius: var(--radius-sm);
+}
+
+.copilot-runs-heading {
+    margin-top: var(--space-2);
+}
+
+.copilot-runs {
+    display: grid;
+    gap: var(--space-3);
+}
+
+.copilot-plan-card {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-1);
+    animation: copilot-card-in var(--duration-base) var(--ease-standard);
+}
+
+@keyframes copilot-card-in {
+    from { opacity: 0; transform: translateY(var(--space-1)); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.copilot-plan-card__title,
+.copilot-plan-card__header time {
+    display: block;
+}
+
+.copilot-status {
+    text-transform: capitalize;
+}
+
+.copilot-plan-card__prompt,
+.copilot-plan-card__answer,
+.copilot-plan-card__empty {
+    margin: 0;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.copilot-plan-card__prompt {
+    color: var(--color-text-primary);
+}
+
+.copilot-operations {
+    display: grid;
+    gap: var(--space-2);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.copilot-operations legend {
+    margin-bottom: var(--space-2);
+    padding: 0;
+}
+
+.copilot-operation {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--space-2);
+    align-items: start;
+    padding: var(--space-2);
+    border: 1px solid var(--color-line-subtle);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    background: var(--color-surface-2);
+}
+
+.copilot-operation:has(input:checked) {
+    border-color: var(--color-line-strong);
+}
+
+.copilot-operation input {
+    margin: var(--space-1) 0 0;
+    accent-color: var(--color-surface-strong);
+}
+
+.copilot-operation__copy {
+    display: grid;
+    min-width: 0;
+    gap: var(--space-1);
+}
+
+.copilot-operation code,
+.copilot-operation__payload {
+    color: var(--color-text-tertiary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    overflow-wrap: anywhere;
+}
+
+.copilot-warnings {
+    margin: 0;
+    padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6);
+    border-radius: var(--radius-sm);
+    color: var(--color-text-secondary);
+    background: var(--color-surface-2);
+    font-size: var(--text-xs);
+}
+
+.copilot-cost {
+    margin: 0;
+    font-family: var(--font-mono);
+}
+
+.copilot-plan-card__actions {
+    justify-content: flex-end;
+}
+
+.copilot-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-8) var(--space-4);
+    border: 1px dashed var(--color-line);
+    border-radius: var(--radius-md);
+    color: var(--color-text-secondary);
+    text-align: center;
+}
+
+.copilot-empty p {
+    max-width: 18rem;
+    margin: 0;
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xs);
+}
+
+.copilot-empty__icon {
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xl);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .copilot-plan-card {
+        animation: none;
+    }
+}

@@ -1,0 +1,344 @@
+import { buildPlan } from './plan-builder.js';
+
+const asList = value => Array.isArray(value) ? value : value && typeof value === 'object' ? Object.values(value) : [];
+const idOf = value => value?.id ?? value?.runId ?? value?.agentRunId ?? null;
+const runStatus = run => String(run?.status ?? run?.state ?? 'planned').toLowerCase();
+
+function node(tag, className, text) {
+  const value = document.createElement(tag);
+  if (className) value.className = className;
+  if (text !== undefined) value.textContent = String(text);
+  return value;
+}
+
+function stateFrom(store) {
+  const state = store?.getState?.() ?? store?.state ?? store ?? {};
+  return { snapshot: state.snapshot ?? state.studio?.snapshot ?? {}, selection: state.selection ?? state.studio?.selection ?? {} };
+}
+
+function invoke(store, name, ...args) {
+  const actions = store?.actions ?? {};
+  const fn = actions[name] ?? store?.[name];
+  return typeof fn === 'function' ? fn.apply(actions[name] ? actions : store, args) : undefined;
+}
+
+function requestId(prefix = 'copilot') {
+  return globalThis.crypto?.randomUUID?.() || `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function taskIdFor(snapshot, selection) {
+  return snapshot?.project?.taskId ?? snapshot?.project?.task_id ?? snapshot?.project?.id ?? snapshot?.taskId ?? selection?.projectId ?? 'studio';
+}
+
+function applyResult(store, result) {
+  const payload = result?.result ?? result;
+  const snapshot = payload?.snapshot ?? payload?.data?.snapshot;
+  if (snapshot) invoke(store, 'replaceSnapshot', snapshot, payload?.selection);
+  else if (payload?.selection) invoke(store, 'applyCommandResult', payload);
+}
+
+/** Only integration point for Copilot writes. No provider or generation route is called. */
+async function sendCommand(api, store, type, payload) {
+  if (typeof api?.command !== 'function') throw new Error('Copilot command API is unavailable.');
+  const { snapshot, selection } = stateFrom(store);
+  const id = requestId('copilot-command');
+  let result;
+  if (api.command.length <= 1 && typeof api.getSnapshot === 'function') {
+    result = await api.command({ type, payload }, { requestId: id, expectedRevision: snapshot.revision });
+  } else {
+    result = await api.command(taskIdFor(snapshot, selection), {
+      requestId: id,
+      expectedRevision: snapshot.revision,
+      command: { type, payload },
+    });
+  }
+  applyResult(store, result);
+  return result;
+}
+
+function entityButton(entity, store) {
+  const button = node('button', 'copilot-entity-ref', `${entity.kind} · ${entity.label ?? entity.id}`);
+  button.type = 'button';
+  button.dataset.entityKind = entity.kind;
+  button.dataset.entityId = entity.id;
+  button.setAttribute('aria-label', `Select ${entity.kind} ${entity.label ?? entity.id}`);
+  button.addEventListener('click', () => {
+    const method = `select${entity.kind[0].toUpperCase()}${entity.kind.slice(1)}`;
+    invoke(store, method, entity.id);
+  });
+  return button;
+}
+
+function normalizedOperations(run) {
+  return asList(run?.proposedOperations ?? run?.proposed_operations ?? run?.operations).map((operation, index) => ({
+    ...operation,
+    id: String(operation?.id ?? operation?.operationId ?? `op-${index + 1}`),
+    type: operation?.type ?? operation?.command?.type ?? 'unknown',
+    payload: operation?.payload ?? operation?.command?.payload ?? {},
+  }));
+}
+
+function normalizedEntities(run, operations) {
+  const values = asList(run?.affectedEntities ?? run?.affected_entities);
+  const fromOperations = operations.flatMap(operation => asList(operation.affectedEntities ?? operation.affected_entities));
+  const unique = new Map();
+  [...values, ...fromOperations].forEach(entity => {
+    const kind = entity?.kind ?? entity?.type;
+    const id = entity?.id ?? entity?.entityId;
+    if (kind && id !== undefined && id !== null) unique.set(`${kind}:${id}`, { ...entity, kind, id: String(id) });
+  });
+  return [...unique.values()];
+}
+
+function formatTime(value) {
+  const date = new Date(value || 0);
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
+}
+
+function contextChips(host, snapshot, selection, store) {
+  host.replaceChildren();
+  const plan = buildPlan({ mode: 'ask', snapshot, selection });
+  const entities = plan.affectedEntities.filter(entity => entity.kind !== 'project');
+  const workspace = node('span', 'copilot-context-chip', `Workspace · ${selection.workspace || 'board'}`);
+  host.append(workspace);
+  entities.forEach(entity => host.append(entityButton(entity, store)));
+  if (!entities.length) host.append(node('span', 'copilot-context-empty', 'Select a shot, take, or clip to focus the draft.'));
+}
+
+function planCard(run, store, handlers, selectedIds) {
+  const operations = normalizedOperations(run);
+  const entities = normalizedEntities(run, operations);
+  const status = runStatus(run);
+  const editable = status === 'planned' || status === 'pending' || status === 'draft';
+  const card = node('article', 'copilot-plan-card');
+  card.dataset.status = status;
+  card.dataset.runId = String(idOf(run));
+
+  const header = node('header', 'copilot-plan-card__header');
+  const headingWrap = node('div');
+  headingWrap.append(node('strong', 'copilot-plan-card__title', run.title ?? (run.mode === 'ask' ? 'Local context answer' : 'Copilot plan')));
+  const time = node('time', 'copilot-plan-card__time', formatTime(run.updatedAt ?? run.createdAt));
+  headingWrap.append(time);
+  const badge = node('span', 'copilot-status', status);
+  header.append(headingWrap, badge);
+  card.append(header);
+
+  const prompt = node('p', 'copilot-plan-card__prompt', run.prompt || 'Untitled request');
+  card.append(prompt);
+  if (run.answer) card.append(node('p', 'copilot-plan-card__answer', run.answer));
+
+  if (entities.length) {
+    const refs = node('div', 'copilot-plan-card__entities');
+    refs.setAttribute('aria-label', 'Affected entities');
+    entities.forEach(entity => refs.append(entityButton(entity, store)));
+    card.append(refs);
+  }
+
+  if (operations.length) {
+    const fieldset = node('fieldset', 'copilot-operations');
+    const legend = node('legend', '', 'Review proposed operations');
+    fieldset.append(legend);
+    operations.forEach(operation => {
+      const label = node('label', 'copilot-operation');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.name = `operation-${idOf(run)}`;
+      checkbox.value = operation.id;
+      checkbox.checked = selectedIds.has(operation.id);
+      checkbox.disabled = !editable || handlers.pending;
+      checkbox.addEventListener('change', () => handlers.toggle(operation.id, checkbox.checked));
+      const copy = node('span', 'copilot-operation__copy');
+      copy.append(node('strong', '', operation.summary ?? operation.type));
+      copy.append(node('code', '', operation.type));
+      const payload = node('span', 'copilot-operation__payload', JSON.stringify(operation.payload));
+      copy.append(payload);
+      label.append(checkbox, copy);
+      fieldset.append(label);
+    });
+    card.append(fieldset);
+  } else if (run.mode !== 'ask') {
+    card.append(node('p', 'copilot-plan-card__empty', 'No supported operation was drafted. Nothing can be applied.'));
+  }
+
+  const warnings = asList(run.warnings);
+  if (warnings.length) {
+    const warningList = node('ul', 'copilot-warnings');
+    warnings.forEach(warning => warningList.append(node('li', '', warning)));
+    card.append(warningList);
+  }
+  card.append(node('p', 'copilot-cost', run.estimatedCost ?? run.estimated_cost ?? 'No media generation cost'));
+
+  if (editable) {
+    const actions = node('div', 'copilot-plan-card__actions');
+    const reject = node('button', 'copilot-button copilot-button--quiet', 'Reject');
+    reject.type = 'button';
+    reject.disabled = handlers.pending;
+    reject.addEventListener('click', handlers.reject);
+    actions.append(reject);
+    if (operations.length) {
+      const apply = node('button', 'copilot-button copilot-button--primary', 'Apply selected');
+      apply.type = 'button';
+      apply.disabled = handlers.pending || selectedIds.size === 0;
+      apply.addEventListener('click', handlers.apply);
+      actions.append(apply);
+    }
+    card.append(actions);
+  }
+  return card;
+}
+
+/** Mount persistent, deterministic Copilot review UI. */
+export function mount({ root, store, api }) {
+  if (!root || !store || !api?.command) throw new Error('Copilot mount requires root, store, and api.command.');
+  let destroyed = false;
+  let mode = 'plan';
+  let pending = false;
+  let errorMessage = '';
+  const selections = new Map();
+
+  root.classList.add('copilot');
+  const heading = node('div', 'copilot-heading');
+  const headingText = node('div');
+  headingText.append(node('h2', '', 'Copilot'));
+  headingText.append(node('p', '', 'Local deterministic draft · no provider or LLM calls'));
+  heading.append(headingText);
+
+  const modes = node('div', 'copilot-modes');
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Copilot mode');
+  const planMode = node('button', 'copilot-mode', 'Plan');
+  const askMode = node('button', 'copilot-mode', 'Ask');
+  const autoMode = node('button', 'copilot-mode', 'Auto');
+  [planMode, askMode, autoMode].forEach(button => { button.type = 'button'; modes.append(button); });
+  autoMode.disabled = true;
+  autoMode.title = 'Auto is disabled in MVP. Review and explicitly apply every operation.';
+  autoMode.setAttribute('aria-describedby', 'copilot-auto-help');
+  heading.append(modes);
+
+  const autoHelp = node('p', 'copilot-auto-help', 'Auto is disabled in MVP. Copilot never mutates the project until you review and apply.');
+  autoHelp.id = 'copilot-auto-help';
+  const chips = node('div', 'copilot-context');
+  chips.setAttribute('aria-label', 'Current Studio context');
+  const form = node('form', 'copilot-composer');
+  const label = node('label', '', 'What should Copilot review?');
+  label.htmlFor = 'copilot-prompt';
+  const textarea = document.createElement('textarea');
+  textarea.id = 'copilot-prompt';
+  textarea.rows = 4;
+  textarea.required = true;
+  textarea.placeholder = 'Example: Rename the selected shot “Closing detail”';
+  const submit = node('button', 'copilot-button copilot-button--primary', 'Create review draft');
+  submit.type = 'submit';
+  const formHelp = node('p', 'copilot-composer__help', 'Supported MVP edits: shot metadata, Canvas card position, selected take, and clip move/trim.');
+  form.append(label, textarea, formHelp, submit);
+  const feedback = node('div', 'copilot-feedback');
+  feedback.setAttribute('role', 'status');
+  feedback.setAttribute('aria-live', 'polite');
+  const runsHeading = node('h3', 'copilot-runs-heading', 'Saved runs');
+  const runsRoot = node('div', 'copilot-runs');
+  root.replaceChildren(heading, autoHelp, chips, form, feedback, runsHeading, runsRoot);
+
+  function setMode(next) {
+    mode = next;
+    planMode.setAttribute('aria-pressed', String(mode === 'plan'));
+    askMode.setAttribute('aria-pressed', String(mode === 'ask'));
+    submit.textContent = mode === 'ask' ? 'Save local answer' : 'Create review draft';
+    textarea.placeholder = mode === 'ask' ? 'Ask about the current selection' : 'Example: Move the selected clip to 12 seconds';
+  }
+
+  async function act(type, payload) {
+    pending = true;
+    errorMessage = '';
+    render();
+    try {
+      await sendCommand(api, store, type, payload);
+    } catch (error) {
+      errorMessage = error?.message || 'Copilot command failed.';
+    } finally {
+      pending = false;
+      render();
+    }
+  }
+
+  async function onSubmit(event) {
+    event.preventDefault();
+    const prompt = textarea.value.trim();
+    if (!prompt || pending) return;
+    const { snapshot, selection } = stateFrom(store);
+    const draft = buildPlan({ prompt, mode, snapshot, selection });
+    const now = new Date().toISOString();
+    const run = {
+      id: requestId('agent-run'), prompt, mode, title: draft.title, answer: draft.answer,
+      status: 'planned', proposedOperations: draft.proposedOperations,
+      affectedEntities: draft.affectedEntities, warnings: draft.warnings,
+      estimatedCost: draft.estimatedCost, createdAt: now, updatedAt: now,
+      context: {
+        workspace: selection.workspace ?? 'board', projectId: selection.projectId ?? null,
+        sceneId: selection.sceneId ?? null, shotId: selection.shotId ?? null,
+        takeId: selection.takeId ?? null, clipId: selection.clipId ?? null,
+      },
+    };
+    selections.set(run.id, new Set(run.proposedOperations.map(operation => operation.id)));
+    await act('agent_run.create', { run });
+    if (!errorMessage) textarea.value = '';
+  }
+
+  function render() {
+    if (destroyed) return;
+    const { snapshot, selection } = stateFrom(store);
+    contextChips(chips, snapshot, selection, store);
+    planMode.disabled = pending;
+    askMode.disabled = pending;
+    textarea.disabled = pending;
+    submit.disabled = pending;
+    setMode(mode);
+    feedback.textContent = errorMessage || (pending ? 'Saving command…' : 'Drafts are persisted with the project snapshot.');
+    feedback.dataset.error = String(Boolean(errorMessage));
+    runsRoot.replaceChildren();
+    const runs = asList(snapshot.agentRuns ?? snapshot.agent_runs).sort((a, b) => new Date(b.updatedAt ?? b.createdAt ?? 0) - new Date(a.updatedAt ?? a.createdAt ?? 0));
+    if (!runs.length) {
+      const empty = node('div', 'copilot-empty');
+      empty.append(node('span', 'copilot-empty__icon', '◇'), node('strong', '', 'No Copilot runs yet'), node('p', '', 'Create a local draft to inspect every operation before applying it.'));
+      const focus = node('button', 'copilot-button copilot-button--quiet', 'Write a request');
+      focus.type = 'button';
+      focus.addEventListener('click', () => textarea.focus());
+      empty.append(focus);
+      runsRoot.append(empty);
+      return;
+    }
+    runs.forEach(run => {
+      const runId = String(idOf(run));
+      const operations = normalizedOperations(run);
+      if (!selections.has(runId)) selections.set(runId, new Set(operations.map(operation => operation.id)));
+      const selected = selections.get(runId);
+      const handlers = {
+        pending,
+        toggle(operationId, checked) { checked ? selected.add(operationId) : selected.delete(operationId); render(); },
+        reject: () => act('agent_run.reject', { agentRunId: runId }),
+        apply: () => act('agent_run.apply', { agentRunId: runId, operationIds: [...selected] }),
+      };
+      runsRoot.append(planCard(run, store, handlers, selected));
+    });
+  }
+
+  planMode.addEventListener('click', () => { setMode('plan'); render(); });
+  askMode.addEventListener('click', () => { setMode('ask'); render(); });
+  form.addEventListener('submit', onSubmit);
+  const unsubscribe = typeof store.subscribe === 'function' ? store.subscribe(render) : () => {};
+  setMode(mode);
+  render();
+
+  return {
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (typeof unsubscribe === 'function') unsubscribe();
+      form.removeEventListener('submit', onSubmit);
+      root.classList.remove('copilot');
+      root.replaceChildren();
+    },
+  };
+}
+
+export const mountCopilot = mount;
+export default { mount };
