@@ -25,6 +25,16 @@ export function normalizeComposition(snapshot, compositionId = null) {
   const source = compositions.find(item => String(id(item, '')) === String(compositionId)) || compositions[0] || null;
   if (!source) return null;
 
+  const takes = collectionValues(snapshot?.takes);
+  const thumbnailByShot = new Map();
+  for (const take of takes) {
+    const shotId = take?.shotId;
+    const role = String(take?.role || take?.kind || '').toLowerCase();
+    const usable = take?.available !== false && !take?.placeholder;
+    const candidate = usable ? (take?.thumbnailUrl || take?.posterUrl || (role.includes('image') ? take?.url : '')) : '';
+    if (shotId && candidate && (take.current || !thumbnailByShot.has(String(shotId)))) thumbnailByShot.set(String(shotId), candidate);
+  }
+
   const tracks = collectionValues(source.tracks).map((track, trackIndex) => {
     const trackId = id(track, `track-${trackIndex}`);
     const clips = collectionValues(track.clips).map((clip, clipIndex) => {
@@ -42,6 +52,7 @@ export function normalizeComposition(snapshot, compositionId = null) {
         end: start + duration,
         sourceIn,
         sourceOut,
+        thumbnailUrl: clip.thumbnailUrl || clip.posterUrl || thumbnailByShot.get(String(clip.shotId || '')) || '',
       };
     }).sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));
     return {

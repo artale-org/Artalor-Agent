@@ -77,8 +77,19 @@ export function dispatchAdapter(store, api, type, payload) {
   });
 }
 
+const TRACK_META = {
+  visual: { icon: 'V', label: 'Video' },
+  dialogue: { icon: 'A', label: 'Dialogue' },
+  music: { icon: 'M', label: 'Music' },
+  caption: { icon: 'CC', label: 'Captions' },
+};
+
+function trackMeta(track) {
+  return TRACK_META[track.kind] || { icon: '•', label: track.kind || 'Track' };
+}
+
 function clipLabel(clip, track) {
-  return clip.name || clip.label || clip.title || clip.shotId || clip.takeId || `${track.name} clip`;
+  return clip.name || clip.label || clip.title || clip.text || clip.shotId || clip.takeId || `${track.name} clip`;
 }
 
 function iconButton(className, label, text) {
@@ -89,6 +100,25 @@ function iconButton(className, label, text) {
   return button;
 }
 
+function emptyState(title, description) {
+  const empty = node('div', 'compose-empty');
+  const icon = node('span', 'compose-empty__icon', '◇');
+  icon.setAttribute('aria-hidden', 'true');
+  empty.append(icon, node('strong', 'compose-empty__title', title), node('span', 'compose-empty__description', description));
+  return empty;
+}
+
+function loadingState() {
+  const loading = node('div', 'compose-loading');
+  loading.setAttribute('aria-label', 'Loading composition');
+  for (const width of ['72%', '46%', '84%']) {
+    const line = node('span', 'compose-loading__line');
+    line.style.width = width;
+    loading.append(line);
+  }
+  return loading;
+}
+
 /** Mount the editable Compose workspace. */
 export function mount({ root, store, api }) {
   if (!root || !store?.getState || !store?.subscribe) throw new TypeError('Compose requires root and a subscribable store');
@@ -96,30 +126,50 @@ export function mount({ root, store, api }) {
   root.classList.add('compose');
   const playerPanel = node('section', 'compose__player-panel');
   const playerFrame = node('div', 'compose__player-frame');
+  const viewerBadge = node('span', 'compose__viewer-badge', 'PROGRAM');
   const video = node('video', 'compose__video');
-  video.controls = true;
+  video.controls = false;
   video.preload = 'metadata';
   video.playsInline = true;
-  const noVideo = node('div', 'compose__video-empty', 'Final video is not available yet. Timeline edits are still available.');
-  playerFrame.append(video, noVideo);
+  const noVideo = emptyState('Preview is being assembled', 'You can continue arranging and trimming the sequence below.');
+  noVideo.classList.add('compose__video-empty');
+  playerFrame.append(viewerBadge, video, noVideo);
 
   const transport = node('div', 'compose__transport');
-  const timeReadout = node('output', 'compose__time', '00:00.00 / 00:00.00');
-  timeReadout.setAttribute('aria-live', 'off');
+  const currentTime = node('output', 'compose__time compose__time--current', '00:00.00');
+  currentTime.setAttribute('aria-live', 'off');
+  const transportControls = node('div', 'compose__transport-controls');
+  const previousButton = iconButton('compose__transport-button', 'Step backward', '‹');
+  const playButton = iconButton('compose__play-button', 'Play', '▶');
+  const nextButton = iconButton('compose__transport-button', 'Step forward', '›');
+  transportControls.append(previousButton, playButton, nextButton);
+  const durationTime = node('output', 'compose__time compose__time--duration', '00:00.00');
+  transport.append(currentTime, transportControls, durationTime);
+  playerPanel.append(playerFrame, transport);
+
+  const timeline = node('section', 'compose__timeline');
+  const timelineToolbar = node('div', 'compose__timeline-toolbar');
+  const sequenceIdentity = node('div', 'compose__sequence-identity');
+  sequenceIdentity.append(node('span', 'compose__sequence-kicker', 'SEQUENCE'), node('strong', 'compose__sequence-name', 'Main timeline'));
+  const timelineTools = node('div', 'compose__timeline-tools');
+  const snapButton = iconButton('compose__tool-button compose__tool-button--active', 'Toggle snapping', '⌁ Snap');
+  snapButton.setAttribute('aria-pressed', 'true');
+  const fitButton = iconButton('compose__tool-button', 'Fit sequence to view', 'Fit');
   const zoomWrap = node('label', 'compose__zoom');
-  zoomWrap.append(node('span', '', 'Timeline zoom'));
+  zoomWrap.append(node('span', 'compose__zoom-icon', '−'));
   const zoomInput = document.createElement('input');
   zoomInput.type = 'range';
   zoomInput.min = '0.2';
   zoomInput.max = '8';
   zoomInput.step = '0.1';
   zoomInput.value = '1';
-  zoomWrap.append(zoomInput);
-  transport.append(timeReadout, zoomWrap);
-  playerPanel.append(playerFrame, transport);
+  zoomInput.setAttribute('aria-label', 'Timeline zoom');
+  zoomWrap.append(zoomInput, node('span', 'compose__zoom-icon', '+'));
+  timelineTools.append(snapButton, fitButton, zoomWrap);
+  timelineToolbar.append(sequenceIdentity, timelineTools);
 
-  const timeline = node('section', 'compose__timeline');
-  const headerCorner = node('div', 'compose__corner', 'Tracks');
+  const headerCorner = node('div', 'compose__corner');
+  headerCorner.append(node('span', '', 'TRACKS'), node('small', '', '4 lanes'));
   const scroller = node('div', 'compose__scroller');
   scroller.tabIndex = 0;
   scroller.setAttribute('aria-label', 'Composition timeline. Use left and right arrows to change selected clips.');
@@ -127,12 +177,15 @@ export function mount({ root, store, api }) {
   const ruler = node('div', 'compose__ruler');
   ruler.setAttribute('aria-label', 'Time ruler');
   const tracksHost = node('div', 'compose__tracks');
+  const snapGuide = node('div', 'compose__snap-guide');
+  snapGuide.hidden = true;
+  snapGuide.append(node('span', 'compose__snap-label', 'SNAP'));
   const playhead = node('div', 'compose__playhead');
   playhead.setAttribute('aria-hidden', 'true');
-  canvas.append(ruler, tracksHost, playhead);
+  canvas.append(ruler, tracksHost, snapGuide, playhead);
   scroller.append(canvas);
   const headers = node('div', 'compose__headers');
-  timeline.append(headerCorner, headers, scroller);
+  timeline.append(timelineToolbar, headerCorner, headers, scroller);
   root.replaceChildren(playerPanel, timeline);
 
   let state = store.getState();
@@ -145,6 +198,7 @@ export function mount({ root, store, api }) {
   let drag = null;
   let destroyed = false;
   let commandPending = false;
+  let snapping = true;
 
   function reportError(error) {
     root.dispatchEvent(new CustomEvent('compose:error', { detail: error }));
@@ -179,8 +233,10 @@ export function mount({ root, store, api }) {
     playheadTime = Math.max(0, Math.min(Number(time) || 0, composition?.duration || 0));
     playhead.style.transform = `translateX(${timeToX(playheadTime, zoom)}px)`;
     const duration = Number.isFinite(video.duration) ? video.duration : composition?.duration || 0;
-    timeReadout.value = `${formatTime(playheadTime, true)} / ${formatTime(duration, true)}`;
-    timeReadout.textContent = timeReadout.value;
+    currentTime.value = formatTime(playheadTime, true);
+    currentTime.textContent = currentTime.value;
+    durationTime.value = formatTime(duration, true);
+    durationTime.textContent = durationTime.value;
     const nextActive = new Set(activeClipsAtTime(composition, playheadTime).map(item => item.clip.id));
     if (nextActive.size !== activeIds.size || [...nextActive].some(id => !activeIds.has(id))) {
       activeIds = nextActive;
@@ -197,6 +253,11 @@ export function mount({ root, store, api }) {
     updatePlayhead(xToTime(event.clientX - rect.left, zoom));
   }
 
+  function showSnapGuide(time) {
+    snapGuide.hidden = !Number.isFinite(time);
+    if (Number.isFinite(time)) snapGuide.style.transform = `translateX(${timeToX(time, zoom)}px)`;
+  }
+
   function beginDrag(event, clip, side = null) {
     if (event.button !== 0) return;
     const found = findClip(composition, clip.id);
@@ -204,6 +265,7 @@ export function mount({ root, store, api }) {
     event.preventDefault();
     event.stopPropagation();
     selectClip(clip);
+    updateSelection();
     const clipElement = event.currentTarget.closest('.compose-clip');
     drag = {
       pointerId: event.pointerId,
@@ -222,20 +284,30 @@ export function mount({ root, store, api }) {
   function onDragMove(event) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const deltaTime = (event.clientX - drag.originX) / pixelsPerSecond(zoom);
+    const threshold = snapping ? 8 / pixelsPerSecond(zoom) : 0;
     if (!drag.side) {
       drag.proposedTime = Math.max(0, drag.clip.start + deltaTime);
-      drag.clipElement.style.transform = `translateX(${(drag.proposedTime - drag.clip.start) * pixelsPerSecond(zoom)}px)`;
+      const operation = moveOperation(composition, drag.clip.id, drag.proposedTime, threshold);
+      const displayTime = operation?.start ?? drag.proposedTime;
+      drag.clipElement.style.transform = `translateX(${(displayTime - drag.clip.start) * pixelsPerSecond(zoom)}px)`;
+      showSnapGuide(operation && Math.abs(operation.start - drag.proposedTime) > 0.0001 ? operation.start : NaN);
     } else if (drag.side === 'left') {
       drag.proposedTime = drag.clip.start + deltaTime;
+      const operation = trimOperation(composition, drag.clip.id, 'left', drag.proposedTime, threshold);
+      const displayTime = operation ? drag.clip.start + (operation.sourceIn - drag.clip.sourceIn) : drag.proposedTime;
       const deltaPixels = Math.max(-drag.clip.sourceIn * pixelsPerSecond(zoom), Math.min(
         drag.clip.duration * pixelsPerSecond(zoom) - 4,
-        (drag.proposedTime - drag.clip.start) * pixelsPerSecond(zoom),
+        (displayTime - drag.clip.start) * pixelsPerSecond(zoom),
       ));
       drag.clipElement.style.left = `${timeToX(drag.clip.start, zoom) + deltaPixels}px`;
       drag.clipElement.style.width = `${Math.max(4, timeToX(drag.clip.duration, zoom) - deltaPixels)}px`;
+      showSnapGuide(Math.abs(displayTime - drag.proposedTime) > 0.0001 ? displayTime : NaN);
     } else {
       drag.proposedTime = drag.clip.end + deltaTime;
-      drag.clipElement.style.width = `${Math.max(4, (drag.proposedTime - drag.clip.start) * pixelsPerSecond(zoom))}px`;
+      const operation = trimOperation(composition, drag.clip.id, 'right', drag.proposedTime, threshold);
+      const displayTime = operation ? drag.clip.start + operation.duration : drag.proposedTime;
+      drag.clipElement.style.width = `${Math.max(4, (displayTime - drag.clip.start) * pixelsPerSecond(zoom))}px`;
+      showSnapGuide(Math.abs(displayTime - drag.proposedTime) > 0.0001 ? displayTime : NaN);
     }
   }
 
@@ -246,6 +318,7 @@ export function mount({ root, store, api }) {
   }
 
   function clearDrag() {
+    showSnapGuide(NaN);
     if (!drag) return;
     drag.clipElement.classList.remove('compose-clip--dragging');
     drag.clipElement.style.transform = '';
@@ -263,7 +336,7 @@ export function mount({ root, store, api }) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     releaseDragListeners();
     const current = drag;
-    const threshold = 8 / pixelsPerSecond(zoom);
+    const threshold = snapping ? 8 / pixelsPerSecond(zoom) : 0;
     const payload = current.side
       ? trimOperation(composition, current.clip.id, current.side, current.proposedTime, threshold)
       : moveOperation(composition, current.clip.id, current.proposedTime, threshold);
@@ -275,20 +348,31 @@ export function mount({ root, store, api }) {
     const element = node('div', `compose-clip compose-clip--${track.kind}`);
     element.dataset.clipId = clip.id;
     element.dataset.shotId = clip.shotId || '';
-    element.tabIndex = selectionFrom(state).clipId === clip.id ? 0 : -1;
+    const selected = selectionFrom(state).clipId === clip.id;
+    element.tabIndex = selected ? 0 : -1;
     element.setAttribute('role', 'button');
     element.setAttribute('aria-label', `${clipLabel(clip, track)}, ${formatTime(clip.start, true)}, duration ${clip.duration.toFixed(2)} seconds`);
-    element.setAttribute('aria-pressed', selectionFrom(state).clipId === clip.id ? 'true' : 'false');
+    element.setAttribute('aria-pressed', selected ? 'true' : 'false');
     element.style.left = `${timeToX(clip.start, zoom)}px`;
     element.style.width = `${Math.max(4, timeToX(clip.duration, zoom))}px`;
-    element.classList.toggle('compose-clip--selected', selectionFrom(state).clipId === clip.id);
+    element.classList.toggle('compose-clip--selected', selected);
     element.classList.toggle('compose-clip--active', activeIds.has(clip.id));
 
     const leftHandle = node('span', 'compose-clip__handle compose-clip__handle--left');
     leftHandle.setAttribute('aria-hidden', 'true');
     const content = node('span', 'compose-clip__content');
-    content.append(node('strong', 'compose-clip__label', clipLabel(clip, track)));
-    content.append(node('small', 'compose-clip__duration', `${clip.duration.toFixed(1)}s`));
+    if (clip.thumbnailUrl && track.kind === 'visual') {
+      const thumbnail = node('img', 'compose-clip__thumbnail');
+      thumbnail.alt = '';
+      thumbnail.loading = 'lazy';
+      thumbnail.src = clip.thumbnailUrl;
+      content.append(thumbnail);
+    } else {
+      content.append(node('span', 'compose-clip__pattern', trackMeta(track).icon));
+    }
+    const copy = node('span', 'compose-clip__copy');
+    copy.append(node('strong', 'compose-clip__label', clipLabel(clip, track)), node('small', 'compose-clip__duration', `${clip.duration.toFixed(1)}s`));
+    content.append(copy);
     const rightHandle = node('span', 'compose-clip__handle compose-clip__handle--right');
     rightHandle.setAttribute('aria-hidden', 'true');
     element.append(leftHandle, content, rightHandle);
@@ -359,18 +443,22 @@ export function mount({ root, store, api }) {
   function renderHeaders() {
     headers.replaceChildren();
     for (const track of composition?.tracks || []) {
+      const meta = trackMeta(track);
       const header = node('div', `compose-track-header compose-track-header--${track.kind}`);
+      const icon = node('span', 'compose-track-header__icon', meta.icon);
+      icon.setAttribute('aria-hidden', 'true');
       const identity = node('span', 'compose-track-header__identity');
-      identity.append(node('span', 'compose-track-header__kind', track.kind), node('strong', '', track.name));
+      identity.append(node('strong', '', track.name), node('span', 'compose-track-header__kind', meta.label));
       const status = node('span', 'compose-track-header__status');
-      const lock = iconButton('compose-track-header__status-button', track.locked ? 'Track locked' : 'Track unlocked', track.locked ? 'Locked' : 'Unlocked');
-      lock.disabled = true;
-      const mute = iconButton('compose-track-header__status-button', track.muted ? 'Track muted' : 'Track audible', track.muted ? 'Muted' : 'Audible');
+      const mute = iconButton(`compose-track-header__status-button${track.muted ? ' is-active' : ''}`, track.muted ? 'Track muted' : 'Track audible', track.muted ? 'M' : '◖');
       mute.disabled = true;
-      status.append(lock, mute);
-      header.append(identity, status);
+      const lock = iconButton(`compose-track-header__status-button${track.locked ? ' is-active' : ''}`, track.locked ? 'Track locked' : 'Track unlocked', track.locked ? '●' : '○');
+      lock.disabled = true;
+      status.append(mute, lock);
+      header.append(icon, identity, status);
       headers.append(header);
     }
+    headerCorner.querySelector('small').textContent = `${composition?.tracks.length || 0} lanes`;
   }
 
   function updateSelection() {
@@ -393,11 +481,12 @@ export function mount({ root, store, api }) {
       video.hidden = true;
       noVideo.hidden = false;
       headers.replaceChildren();
-      tracksHost.replaceChildren(node('div', 'compose__empty', 'No composition in this snapshot.'));
+      tracksHost.replaceChildren(snapshot ? emptyState('No sequence yet', 'Generate or add shots to begin editing.') : loadingState());
       ruler.replaceChildren();
       return;
     }
     composition = nextComposition;
+    sequenceIdentity.querySelector('.compose__sequence-name').textContent = composition.name || composition.title || 'Main timeline';
     video.hidden = !composition.finalVideoUrl;
     noVideo.hidden = Boolean(composition.finalVideoUrl);
     if (composition.finalVideoUrl && video.getAttribute('src') !== composition.finalVideoUrl) video.src = composition.finalVideoUrl;
@@ -413,14 +502,48 @@ export function mount({ root, store, api }) {
     renderFrame = requestAnimationFrame(() => renderTracks());
   }
 
+  function fitSequence() {
+    if (!composition || !scroller.clientWidth) return;
+    zoom = Math.max(0.2, Math.min(8, (scroller.clientWidth - 24) / Math.max(1, composition.duration * pixelsPerSecond(1))));
+    zoomInput.value = String(zoom);
+    scroller.scrollLeft = 0;
+    renderTracks();
+  }
+
+  function togglePlayback() {
+    if (!composition?.finalVideoUrl) return;
+    if (video.paused) video.play().catch(reportError);
+    else video.pause();
+  }
+
+  function updatePlaybackButton() {
+    const playing = !video.paused;
+    playButton.textContent = playing ? 'Ⅱ' : '▶';
+    playButton.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    playButton.title = playing ? 'Pause' : 'Play';
+  }
+
   video.addEventListener('timeupdate', () => updatePlayhead(video.currentTime, true));
   video.addEventListener('loadedmetadata', () => updatePlayhead(video.currentTime, true));
   video.addEventListener('durationchange', () => updatePlayhead(video.currentTime, true));
+  video.addEventListener('play', updatePlaybackButton);
+  video.addEventListener('pause', updatePlaybackButton);
+  video.addEventListener('ended', updatePlaybackButton);
+  playerFrame.addEventListener('dblclick', togglePlayback);
+  playButton.addEventListener('click', togglePlayback);
+  previousButton.addEventListener('click', () => updatePlayhead(playheadTime - 1 / 24));
+  nextButton.addEventListener('click', () => updatePlayhead(playheadTime + 1 / 24));
   ruler.addEventListener('pointerdown', seekFromPointer);
   scroller.addEventListener('scroll', () => {
     headers.style.transform = `translateY(${-scroller.scrollTop}px)`;
     scheduleRender();
   }, { passive: true });
+  snapButton.addEventListener('click', () => {
+    snapping = !snapping;
+    snapButton.classList.toggle('compose__tool-button--active', snapping);
+    snapButton.setAttribute('aria-pressed', String(snapping));
+  });
+  fitButton.addEventListener('click', fitSequence);
   zoomInput.addEventListener('input', () => {
     const rect = scroller.getBoundingClientRect();
     const centerTime = xToTime(scroller.scrollLeft + rect.width / 2, zoom);
