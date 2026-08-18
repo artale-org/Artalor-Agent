@@ -1,0 +1,202 @@
+/* Cross-feature responsive and accessibility safety constraints.
+ * Keep this layer last so feature styles remain authoritative for appearance.
+ */
+
+:root {
+    --polish-touch-target: 2.75rem;
+    --polish-focus-width: 0.125rem;
+    --polish-scrollbar-size: 0.625rem;
+    --polish-readable-size: 0.875rem;
+    --polish-sheet-gutter: var(--space-2);
+    --polish-shimmer-start: var(--color-surface-2);
+    --polish-shimmer-middle: var(--color-surface-3);
+    --polish-shimmer-duration: 1.6s;
+}
+
+html,
+body {
+    max-inline-size: 100%;
+    overflow-x: clip;
+}
+
+.studio-shell,
+.studio-shell > *,
+.workspace,
+.workspace-panel,
+.mount-surface,
+.stage,
+.compose,
+.canvas-workspace {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.workspace,
+.workspace-panel,
+.mount-surface,
+.production-navigator,
+.inspector,
+.copilot-rail {
+    overscroll-behavior: contain;
+}
+
+/* Prevent unbroken generated/user content from widening a panel. */
+:where(.studio-shell p, .studio-shell label, .studio-shell small, .studio-shell strong, .studio-shell output, .studio-shell [role="status"], .studio-shell [role="alert"]) {
+    overflow-wrap: anywhere;
+}
+
+/* Native and WebKit scrollbar treatment uses only the shared surface tokens. */
+:where(.studio-shell, .studio-shell *) {
+    scrollbar-color: var(--color-line-strong) var(--color-surface-0);
+    scrollbar-width: thin;
+}
+
+:where(.studio-shell, .studio-shell *)::-webkit-scrollbar {
+    width: var(--polish-scrollbar-size);
+    height: var(--polish-scrollbar-size);
+}
+
+:where(.studio-shell, .studio-shell *)::-webkit-scrollbar-track {
+    background: var(--color-surface-0);
+}
+
+:where(.studio-shell, .studio-shell *)::-webkit-scrollbar-thumb {
+    border: var(--space-1) solid var(--color-surface-0);
+    border-radius: var(--radius-pill);
+    background: var(--color-line-strong);
+}
+
+:where(.studio-shell, .studio-modal) :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: var(--polish-focus-width) solid var(--color-focus);
+    outline-offset: var(--polish-focus-width);
+}
+
+/* Keep truly hidden views out of layout, hit testing, and accessibility navigation. */
+[hidden],
+[aria-hidden="true"][hidden],
+.workspace-panel[hidden] {
+    display: none !important;
+}
+
+.workspace-panel:not(.is-active) {
+    pointer-events: none;
+}
+
+.workspace-panel.is-active {
+    pointer-events: auto;
+}
+
+/* Shared loading affordance; existing surface tokens preserve feature palettes. */
+.skeleton {
+    background-image: linear-gradient(
+        90deg,
+        var(--polish-shimmer-start),
+        var(--polish-shimmer-middle),
+        var(--polish-shimmer-start)
+    );
+    background-size: 200% 100%;
+    animation: polish-skeleton-shimmer var(--polish-shimmer-duration) linear infinite;
+}
+
+@keyframes polish-skeleton-shimmer {
+    from { background-position-x: 200%; }
+    to { background-position-x: -200%; }
+}
+
+/* Touch sizing is intentionally limited to touch/coarse-pointer layouts. */
+@media (pointer: coarse), (max-width: 67.9375rem) {
+    :where(.context-bar, .global-rail, .production-navigator, .inspector, .copilot-rail, .production-dock)
+    :where(button, a, select, input:not([type="hidden"]), summary) {
+        min-block-size: var(--polish-touch-target);
+    }
+
+    :where(.context-bar, .global-rail, .production-navigator, .inspector, .copilot-rail, .production-dock)
+    :where(button, a) {
+        min-inline-size: var(--polish-touch-target);
+    }
+}
+
+/* Collapsed desktop panels become non-interactive off-canvas sheets. */
+@media (max-width: 77.9375rem) {
+    .inspector:not([data-panel-state="open"]) {
+        visibility: hidden;
+        pointer-events: none;
+    }
+}
+
+@media (max-width: 67.9375rem) {
+    .production-navigator:not([data-panel-state="open"]) {
+        visibility: hidden;
+        pointer-events: none;
+    }
+}
+
+/* Tablet typography remains readable without changing desktop feature scale. */
+@media (max-width: 64rem) {
+    body {
+        font-size: var(--polish-readable-size);
+    }
+
+    :where(.studio-shell input, .studio-shell select, .studio-shell textarea, .studio-shell button) {
+        font-size: max(1em, var(--text-md));
+    }
+
+    .studio-shell {
+        inline-size: 100%;
+        max-inline-size: 100vw;
+    }
+
+    .workspace {
+        contain: inline-size;
+    }
+
+    /* Existing panel states remain authoritative; these are sheet safety bounds. */
+    .production-navigator,
+    .inspector,
+    .copilot-rail {
+        max-inline-size: calc(100vw - var(--polish-sheet-gutter));
+        max-block-size: calc(100dvh - var(--topbar-height));
+    }
+
+    :where(.production-navigator, .inspector, .copilot-rail)[data-panel-state="closed"] {
+        visibility: hidden;
+        pointer-events: none;
+    }
+
+    :where(.production-navigator, .inspector, .copilot-rail)[data-panel-state="open"] {
+        visibility: visible;
+        pointer-events: auto;
+    }
+}
+
+@media (max-width: 47.9375rem) {
+    .production-navigator,
+    .inspector,
+    .copilot-rail {
+        max-inline-size: calc(100vw - (2 * var(--polish-sheet-gutter)));
+    }
+
+    .studio-modal {
+        max-inline-size: calc(100vw - (2 * var(--polish-sheet-gutter)));
+        max-block-size: calc(100dvh - (2 * var(--polish-sheet-gutter)));
+        overflow: auto;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html:focus-within {
+        scroll-behavior: auto;
+    }
+
+    :where(.studio-shell, .studio-shell *, .studio-shell *::before, .studio-shell *::after, .studio-modal, .studio-modal *) {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
+    }
+
+    .skeleton {
+        background-position: 0 0;
+    }
+}
