@@ -48,13 +48,26 @@ function makeRequestId() {
   return `canvas-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function getTaskId(snapshot) {
-  return first(snapshot.taskId, snapshot.task?.id, snapshot.id, "studio");
+export function resolveCanvasTaskId(snapshot, location = globalThis.location) {
+  const taskId = snapshot?.project?.taskId;
+  if (taskId !== undefined && taskId !== null && String(taskId).trim()) {
+    return String(taskId).trim();
+  }
+
+  const projectId = snapshot?.project?.id;
+  if (projectId !== undefined && projectId !== null && String(projectId).trim()) {
+    return String(projectId).trim().replace(/^project:/, "");
+  }
+
+  const query = new URLSearchParams(location?.search ?? "");
+  return query.get("task_id") || null;
 }
 
-async function command(api, store, type, payload) {
+export async function dispatchCanvasCommand(api, store, type, payload) {
   const snapshot = snapshotFrom(store);
-  return api.command(getTaskId(snapshot), {
+  const taskId = resolveCanvasTaskId(snapshot);
+  if (!taskId) throw new Error("Cannot update Canvas without a project task id");
+  return api.command(taskId, {
     requestId: makeRequestId(),
     expectedRevision: snapshot.revision,
     command: { type, payload },
@@ -272,7 +285,7 @@ export function mount({ root, store, api }) {
 
   async function persistMove(entry) {
     try {
-      await command(api, store, "canvas.node.move", {
+      await dispatchCanvasCommand(api, store, "canvas.node.move", {
         nodeId: entry.node.id,
         x: Math.round(entry.node.x),
         y: Math.round(entry.node.y),
