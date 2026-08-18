@@ -30,6 +30,14 @@ function hasAction(store, name) {
   return typeof store?.actions?.[name] === 'function' || typeof store?.[name] === 'function';
 }
 
+function snapshotFrom(state) {
+  return state?.snapshot || state || null;
+}
+
+function selectionFrom(state) {
+  return state?.selection || {};
+}
+
 function requestId() {
   return globalThis.crypto?.randomUUID?.() || `compose-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -47,9 +55,9 @@ export function resolveTaskId(snapshot, location = globalThis.location) {
   return query.get('task_id') || null;
 }
 
-function dispatchAdapter(store, api, type, payload) {
+export function dispatchAdapter(store, api, type, payload) {
   const state = store.getState();
-  const snapshot = state.snapshot;
+  const snapshot = snapshotFrom(state);
   const taskId = resolveTaskId(snapshot);
   if (!taskId || !api?.command) return Promise.reject(new Error('Cannot edit without a project task id and command API'));
   const envelope = {
@@ -267,13 +275,13 @@ export function mount({ root, store, api }) {
     const element = node('div', `compose-clip compose-clip--${track.kind}`);
     element.dataset.clipId = clip.id;
     element.dataset.shotId = clip.shotId || '';
-    element.tabIndex = state.selection?.clipId === clip.id ? 0 : -1;
+    element.tabIndex = selectionFrom(state).clipId === clip.id ? 0 : -1;
     element.setAttribute('role', 'button');
     element.setAttribute('aria-label', `${clipLabel(clip, track)}, ${formatTime(clip.start, true)}, duration ${clip.duration.toFixed(2)} seconds`);
-    element.setAttribute('aria-pressed', state.selection?.clipId === clip.id ? 'true' : 'false');
+    element.setAttribute('aria-pressed', selectionFrom(state).clipId === clip.id ? 'true' : 'false');
     element.style.left = `${timeToX(clip.start, zoom)}px`;
     element.style.width = `${Math.max(4, timeToX(clip.duration, zoom))}px`;
-    element.classList.toggle('compose-clip--selected', state.selection?.clipId === clip.id);
+    element.classList.toggle('compose-clip--selected', selectionFrom(state).clipId === clip.id);
     element.classList.toggle('compose-clip--active', activeIds.has(clip.id));
 
     const leftHandle = node('span', 'compose-clip__handle compose-clip__handle--left');
@@ -366,7 +374,7 @@ export function mount({ root, store, api }) {
   }
 
   function updateSelection() {
-    const selectedId = store.getState().selection?.clipId;
+    const selectedId = selectionFrom(store.getState()).clipId;
     tracksHost.querySelectorAll('.compose-clip').forEach(element => {
       const selected = element.dataset.clipId === selectedId;
       element.classList.toggle('compose-clip--selected', selected);
@@ -377,8 +385,9 @@ export function mount({ root, store, api }) {
 
   function renderFromState(nextState) {
     state = nextState || store.getState();
-    const nextComposition = normalizeComposition(state.snapshot);
-    const revisionKey = `${state.snapshot?.revision ?? 'none'}:${nextComposition?.id ?? 'none'}`;
+    const snapshot = snapshotFrom(state);
+    const nextComposition = normalizeComposition(snapshot);
+    const revisionKey = `${snapshot?.revision ?? 'none'}:${nextComposition?.id ?? 'none'}`;
     if (!nextComposition) {
       composition = null;
       video.hidden = true;
