@@ -3,6 +3,7 @@ import {
   buildRuler,
   findClip,
   formatTime,
+  formatTimecode,
   moveOperation,
   normalizeComposition,
   pixelsPerSecond,
@@ -131,19 +132,22 @@ export function mount({ root, store, api }) {
   video.controls = false;
   video.preload = 'metadata';
   video.playsInline = true;
-  const noVideo = emptyState('Preview is being assembled', 'You can continue arranging and trimming the sequence below.');
+  const noVideo = emptyState('Preview is being assembled', 'Arrange and trim clips below while the program render becomes available.');
   noVideo.classList.add('compose__video-empty');
+  const previewStatus = noVideo.querySelector('.compose-empty__description');
   playerFrame.append(viewerBadge, video, noVideo);
 
   const transport = node('div', 'compose__transport');
-  const currentTime = node('output', 'compose__time compose__time--current', '00:00.00');
+  const currentTime = node('output', 'compose__time compose__time--current', '00:00:00:00');
   currentTime.setAttribute('aria-live', 'off');
+  currentTime.title = 'Current timecode (HH:MM:SS:FF)';
   const transportControls = node('div', 'compose__transport-controls');
-  const previousButton = iconButton('compose__transport-button', 'Step backward', '‹');
-  const playButton = iconButton('compose__play-button', 'Play', '▶');
-  const nextButton = iconButton('compose__transport-button', 'Step forward', '›');
+  const previousButton = iconButton('compose__transport-button', 'Previous frame (Left arrow)', '‹');
+  const playButton = iconButton('compose__play-button', 'Play (Space)', '▶');
+  const nextButton = iconButton('compose__transport-button', 'Next frame (Right arrow)', '›');
   transportControls.append(previousButton, playButton, nextButton);
-  const durationTime = node('output', 'compose__time compose__time--duration', '00:00.00');
+  const durationTime = node('output', 'compose__time compose__time--duration', '00:00:00:00');
+  durationTime.title = 'Sequence duration (HH:MM:SS:FF)';
   transport.append(currentTime, transportControls, durationTime);
   playerPanel.append(playerFrame, transport);
 
@@ -172,14 +176,15 @@ export function mount({ root, store, api }) {
   headerCorner.append(node('span', '', 'TRACKS'), node('small', '', '4 lanes'));
   const scroller = node('div', 'compose__scroller');
   scroller.tabIndex = 0;
-  scroller.setAttribute('aria-label', 'Composition timeline. Use left and right arrows to change selected clips.');
+  scroller.setAttribute('aria-label', 'Composition timeline. Left and right arrows navigate clips or frames; Space plays, S toggles snap, F fits, Alt plus arrows moves a clip, and Alt Shift plus arrows trims its edges.');
   const canvas = node('div', 'compose__canvas');
   const ruler = node('div', 'compose__ruler');
   ruler.setAttribute('aria-label', 'Time ruler');
   const tracksHost = node('div', 'compose__tracks');
   const snapGuide = node('div', 'compose__snap-guide');
   snapGuide.hidden = true;
-  snapGuide.append(node('span', 'compose__snap-label', 'SNAP'));
+  const snapLabel = node('span', 'compose__snap-label', 'SNAP');
+  snapGuide.append(snapLabel);
   const playhead = node('div', 'compose__playhead');
   playhead.setAttribute('aria-hidden', 'true');
   canvas.append(ruler, tracksHost, snapGuide, playhead);
@@ -199,6 +204,7 @@ export function mount({ root, store, api }) {
   let destroyed = false;
   let commandPending = false;
   let snapping = true;
+  let previewFailed = false;
 
   function reportError(error) {
     root.dispatchEvent(new CustomEvent('compose:error', { detail: error }));
@@ -233,9 +239,9 @@ export function mount({ root, store, api }) {
     playheadTime = Math.max(0, Math.min(Number(time) || 0, composition?.duration || 0));
     playhead.style.transform = `translateX(${timeToX(playheadTime, zoom)}px)`;
     const duration = Number.isFinite(video.duration) ? video.duration : composition?.duration || 0;
-    currentTime.value = formatTime(playheadTime, true);
+    currentTime.value = formatTimecode(playheadTime);
     currentTime.textContent = currentTime.value;
-    durationTime.value = formatTime(duration, true);
+    durationTime.value = formatTimecode(duration);
     durationTime.textContent = durationTime.value;
     const nextActive = new Set(activeClipsAtTime(composition, playheadTime).map(item => item.clip.id));
     if (nextActive.size !== activeIds.size || [...nextActive].some(id => !activeIds.has(id))) {
@@ -255,7 +261,10 @@ export function mount({ root, store, api }) {
 
   function showSnapGuide(time) {
     snapGuide.hidden = !Number.isFinite(time);
-    if (Number.isFinite(time)) snapGuide.style.transform = `translateX(${timeToX(time, zoom)}px)`;
+    if (Number.isFinite(time)) {
+      snapGuide.style.transform = `translateX(${timeToX(time, zoom)}px)`;
+      snapLabel.textContent = `SNAP ${formatTimecode(time)}`;
+    }
   }
 
   function beginDrag(event, clip, side = null) {
@@ -351,7 +360,8 @@ export function mount({ root, store, api }) {
     const selected = selectionFrom(state).clipId === clip.id;
     element.tabIndex = selected ? 0 : -1;
     element.setAttribute('role', 'button');
-    element.setAttribute('aria-label', `${clipLabel(clip, track)}, ${formatTime(clip.start, true)}, duration ${clip.duration.toFixed(2)} seconds`);
+    element.setAttribute('aria-label', `${clipLabel(clip, track)}, ${formatTime(clip.start, true)}, duration ${clip.duration.toFixed(2)} seconds. Alt plus arrows moves; Alt Shift plus arrows trims.`);
+    element.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
     element.setAttribute('aria-pressed', selected ? 'true' : 'false');
     element.style.left = `${timeToX(clip.start, zoom)}px`;
     element.style.width = `${Math.max(4, timeToX(clip.duration, zoom))}px`;
@@ -360,6 +370,7 @@ export function mount({ root, store, api }) {
 
     const leftHandle = node('span', 'compose-clip__handle compose-clip__handle--left');
     leftHandle.setAttribute('aria-hidden', 'true');
+    leftHandle.title = 'Trim in point';
     const content = node('span', 'compose-clip__content');
     if (clip.thumbnailUrl && track.kind === 'visual') {
       const thumbnail = node('img', 'compose-clip__thumbnail');
@@ -371,10 +382,13 @@ export function mount({ root, store, api }) {
       content.append(node('span', 'compose-clip__pattern', trackMeta(track).icon));
     }
     const copy = node('span', 'compose-clip__copy');
-    copy.append(node('strong', 'compose-clip__label', clipLabel(clip, track)), node('small', 'compose-clip__duration', `${clip.duration.toFixed(1)}s`));
+    const label = node('strong', 'compose-clip__label', clipLabel(clip, track));
+    label.title = clipLabel(clip, track);
+    copy.append(label, node('small', 'compose-clip__duration', `${clip.duration.toFixed(1)}s`));
     content.append(copy);
     const rightHandle = node('span', 'compose-clip__handle compose-clip__handle--right');
     rightHandle.setAttribute('aria-hidden', 'true');
+    rightHandle.title = 'Trim out point';
     element.append(leftHandle, content, rightHandle);
 
     element.addEventListener('click', event => {
@@ -398,6 +412,16 @@ export function mount({ root, store, api }) {
       selectClip(clip);
       return;
     }
+    if (event.altKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault();
+      const direction = event.key === 'ArrowLeft' ? -1 : 1;
+      const step = direction / 24;
+      const payload = event.shiftKey
+        ? trimOperation(composition, clip.id, direction < 0 ? 'left' : 'right', (direction < 0 ? clip.start : clip.end) + step, 0)
+        : moveOperation(composition, clip.id, clip.start + step, 0);
+      if (payload) dispatch(event.shiftKey ? 'clip.trim' : 'clip.move', payload).catch(() => {});
+      return;
+    }
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const index = track.clips.findIndex(item => item.id === clip.id);
@@ -405,16 +429,23 @@ export function mount({ root, store, api }) {
       Math.max(0, Math.min(track.clips.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)));
     const next = track.clips[nextIndex];
     selectClip(next);
+    const nextX = timeToX(next.start, zoom);
+    const nextEndX = timeToX(next.end, zoom);
+    if (nextX < scroller.scrollLeft || nextEndX > scroller.scrollLeft + scroller.clientWidth) {
+      scroller.scrollLeft = Math.max(0, nextX - Math.max(24, (scroller.clientWidth - timeToX(next.duration, zoom)) / 2));
+    }
     scheduleRender();
     requestAnimationFrame(() => {
-      [...tracksHost.querySelectorAll('.compose-clip')].find(element => element.dataset.clipId === next.id)?.focus();
+      const nextElement = [...tracksHost.querySelectorAll('.compose-clip')].find(element => element.dataset.clipId === next.id);
+      nextElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      nextElement?.focus({ preventScroll: true });
     });
   }
 
   function renderRuler(window) {
     ruler.replaceChildren();
     for (const tick of buildRuler(composition.duration, zoom, window.start, window.end)) {
-      const tickNode = node('span', `compose__tick${tick.major ? ' compose__tick--major' : ''}`);
+      const tickNode = node('span', `compose__tick${tick.major ? ' compose__tick--major' : tick.medium ? ' compose__tick--medium' : ''}`);
       tickNode.style.left = `${tick.x}px`;
       if (tick.major) tickNode.append(node('span', 'compose__tick-label', formatTime(tick.time)));
       ruler.append(tickNode);
@@ -450,9 +481,11 @@ export function mount({ root, store, api }) {
       const identity = node('span', 'compose-track-header__identity');
       identity.append(node('strong', '', track.name), node('span', 'compose-track-header__kind', meta.label));
       const status = node('span', 'compose-track-header__status');
-      const mute = iconButton(`compose-track-header__status-button${track.muted ? ' is-active' : ''}`, track.muted ? 'Track muted' : 'Track audible', track.muted ? 'M' : '◖');
+      const mute = iconButton(`compose-track-header__status-button${track.muted ? ' is-active' : ''}`, track.muted ? 'Track muted' : 'Track audible', track.muted ? 'M' : 'A');
+      mute.dataset.status = track.muted ? 'MUTE' : 'LIVE';
       mute.disabled = true;
-      const lock = iconButton(`compose-track-header__status-button${track.locked ? ' is-active' : ''}`, track.locked ? 'Track locked' : 'Track unlocked', track.locked ? '●' : '○');
+      const lock = iconButton(`compose-track-header__status-button${track.locked ? ' is-active' : ''}`, track.locked ? 'Track locked' : 'Track unlocked', track.locked ? 'L' : 'U');
+      lock.dataset.status = track.locked ? 'LOCK' : 'EDIT';
       lock.disabled = true;
       status.append(mute, lock);
       header.append(icon, identity, status);
@@ -487,9 +520,16 @@ export function mount({ root, store, api }) {
     }
     composition = nextComposition;
     sequenceIdentity.querySelector('.compose__sequence-name').textContent = composition.name || composition.title || 'Main timeline';
-    video.hidden = !composition.finalVideoUrl;
-    noVideo.hidden = Boolean(composition.finalVideoUrl);
-    if (composition.finalVideoUrl && video.getAttribute('src') !== composition.finalVideoUrl) video.src = composition.finalVideoUrl;
+    const hasPreview = Boolean(composition.finalVideoUrl) && !previewFailed;
+    video.hidden = !hasPreview;
+    noVideo.hidden = hasPreview;
+    previewStatus.textContent = previewFailed
+      ? 'Program media could not be loaded. Timeline editing remains available.'
+      : 'Arrange and trim clips below while the program render becomes available.';
+    if (composition.finalVideoUrl && video.getAttribute('src') !== composition.finalVideoUrl) {
+      previewFailed = false;
+      video.src = composition.finalVideoUrl;
+    }
     if (renderedRevision !== revisionKey) {
       renderedRevision = revisionKey;
       renderHeaders();
@@ -524,7 +564,18 @@ export function mount({ root, store, api }) {
   }
 
   video.addEventListener('timeupdate', () => updatePlayhead(video.currentTime, true));
-  video.addEventListener('loadedmetadata', () => updatePlayhead(video.currentTime, true));
+  video.addEventListener('loadedmetadata', () => {
+    previewFailed = false;
+    video.hidden = false;
+    noVideo.hidden = true;
+    updatePlayhead(video.currentTime, true);
+  });
+  video.addEventListener('error', () => {
+    previewFailed = true;
+    video.hidden = true;
+    noVideo.hidden = false;
+    previewStatus.textContent = 'Program media could not be loaded. Timeline editing remains available.';
+  });
   video.addEventListener('durationchange', () => updatePlayhead(video.currentTime, true));
   video.addEventListener('play', updatePlaybackButton);
   video.addEventListener('pause', updatePlaybackButton);
@@ -544,6 +595,27 @@ export function mount({ root, store, api }) {
     snapButton.setAttribute('aria-pressed', String(snapping));
   });
   fitButton.addEventListener('click', fitSequence);
+  scroller.addEventListener('keydown', event => {
+    if (event.target.closest('input, button') || event.target.closest('.compose-clip')) return;
+    const key = event.key.toLowerCase();
+    if (event.key === ' ') {
+      event.preventDefault();
+      togglePlayback();
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      const direction = event.key === 'ArrowLeft' ? -1 : 1;
+      updatePlayhead(playheadTime + direction * (event.shiftKey ? 1 : 1 / 24));
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      updatePlayhead(event.key === 'Home' ? 0 : composition?.duration || 0);
+    } else if (key === 's') {
+      event.preventDefault();
+      snapButton.click();
+    } else if (key === 'f') {
+      event.preventDefault();
+      fitSequence();
+    }
+  });
   zoomInput.addEventListener('input', () => {
     const rect = scroller.getBoundingClientRect();
     const centerTime = xToTime(scroller.scrollLeft + rect.width / 2, zoom);

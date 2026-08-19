@@ -98,15 +98,18 @@ export function rulerInterval(zoom = 1, targetPixels = 90) {
 }
 
 export function buildRuler(duration, zoom = 1, visibleStart = 0, visibleEnd = duration) {
-  const major = rulerInterval(zoom);
-  const minor = major / 5;
+  const major = rulerInterval(zoom, 104);
+  const subdivisions = major * pixelsPerSecond(zoom) >= 80 ? 10 : 5;
+  const minor = major / subdivisions;
   const start = Math.max(0, Math.floor(visibleStart / minor) * minor);
   const end = Math.min(Math.max(0, duration), Math.max(visibleEnd, start));
   const ticks = [];
   for (let time = start; time <= end + minor / 2; time += minor) {
     const rounded = Math.round(time / minor) * minor;
-    const majorTick = Math.abs(rounded / major - Math.round(rounded / major)) < 0.001;
-    ticks.push({ time: rounded, x: timeToX(rounded, zoom), major: majorTick });
+    const position = Math.round(rounded / minor);
+    const majorTick = position % subdivisions === 0;
+    const mediumTick = !majorTick && subdivisions === 10 && position % 5 === 0;
+    ticks.push({ time: rounded, x: timeToX(rounded, zoom), major: majorTick, medium: mediumTick });
   }
   return ticks;
 }
@@ -118,6 +121,19 @@ export function formatTime(time, precise = false) {
   return precise
     ? `${String(minutes).padStart(2, '0')}:${seconds.toFixed(2).padStart(5, '0')}`
     : `${minutes}:${String(Math.floor(seconds)).padStart(2, '0')}`;
+}
+
+/** SMPTE-style display timecode for editor transport and snap feedback. */
+export function formatTimecode(time, frameRate = 24) {
+  const fps = Math.max(1, Math.round(number(frameRate, 24)));
+  const totalFrames = Math.max(0, Math.round(number(time) * fps));
+  const frames = totalFrames % fps;
+  const totalSeconds = Math.floor(totalFrames / fps);
+  const seconds = totalSeconds % 60;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const minutes = totalMinutes % 60;
+  const hours = Math.floor(totalMinutes / 60);
+  return [hours, minutes, seconds, frames].map(value => String(value).padStart(2, '0')).join(':');
 }
 
 /** Return a culled window. Clips outside it are represented by no DOM node. */
