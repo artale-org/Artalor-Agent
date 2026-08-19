@@ -418,7 +418,15 @@ export function mount({ root, store, api }) {
       const payload = event.shiftKey
         ? trimOperation(composition, clip.id, direction < 0 ? 'left' : 'right', (direction < 0 ? clip.start : clip.end) + step, 0)
         : moveOperation(composition, clip.id, clip.start + step, 0);
-      if (payload) dispatch(event.shiftKey ? 'clip.trim' : 'clip.move', payload).catch(() => {});
+      if (payload) {
+        dispatch(event.shiftKey ? 'clip.trim' : 'clip.move', payload)
+          .then(() => requestAnimationFrame(() => {
+            const updated = [...tracksHost.querySelectorAll('.compose-clip')]
+              .find(element => element.dataset.clipId === clip.id);
+            updated?.focus({ preventScroll: true });
+          }))
+          .catch(() => {});
+      }
       return;
     }
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
