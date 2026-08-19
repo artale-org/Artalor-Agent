@@ -1,12 +1,18 @@
 /* Compact production shelf. It participates in the dock grid so the workspace
    and composer always retain their own layout space. */
+.studio-shell:has(.production-shelf[data-expanded="false"]) {
+  --dock-height: 4rem;
+}
+
 .studio-shell:has(.production-shelf[data-expanded="true"]) {
-  --dock-height: min(22rem, 46dvh);
+  --dock-height: min(18rem, 36dvh);
 }
 
 .production-dock:has(.production-shelf) {
-  grid-template-columns: minmax(19rem, 0.85fr) minmax(22rem, 1.7fr);
+  grid-template-columns: minmax(18rem, 0.78fr) minmax(22rem, 1.7fr);
   align-items: stretch;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3);
 }
 
 .job-shelf:has(.production-shelf) {
@@ -44,15 +50,15 @@
   align-items: center;
   min-width: 0;
   gap: var(--space-3);
-  padding: var(--space-2);
+  padding: var(--space-1);
 }
 
 .production-shelf__toggle {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: var(--space-2);
-  padding: var(--space-2);
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-2);
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -70,7 +76,8 @@
 
 .production-shelf__toggle:focus-visible,
 .production-entry__content:focus-visible,
-.production-state__action:focus-visible {
+.production-state__action:focus-visible,
+.production-drawer__close:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -79,8 +86,8 @@
 .production-jobs-count {
   display: inline-flex;
   align-items: center;
-  min-height: 1.5rem;
-  padding-inline: var(--space-2);
+  min-height: 1.35rem;
+  padding-inline: var(--space-1-5);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-pill);
   white-space: nowrap;
@@ -171,6 +178,12 @@
   background: var(--color-text-primary);
 }
 
+.production-shelf[data-status="error"] .production-summary-chip,
+.production-shelf[data-status="error"] .production-progress__fill {
+  background: var(--color-surface-active);
+  color: var(--color-text-primary);
+}
+
 .production-drawer {
   min-height: 0;
   overflow: auto;
@@ -183,6 +196,53 @@
 
 .production-drawer[hidden] {
   display: none;
+}
+
+.production-drawer__header {
+  position: sticky;
+  z-index: calc(var(--z-base) + 1);
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  background: var(--color-surface-1);
+  box-shadow: inset 0 -1px 0 var(--color-line-subtle);
+}
+
+.production-drawer__title {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-0-5);
+}
+
+.production-drawer__title strong {
+  color: var(--color-text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.production-drawer__title span {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+}
+
+.production-drawer__close {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-2xs);
+}
+
+.production-drawer__close:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
 }
 
 .production-group + .production-group {
@@ -273,6 +333,24 @@ button.production-entry__content:hover {
   white-space: nowrap;
 }
 
+.production-entry__meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.production-entry__status {
+  max-width: 7rem;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
 .production-entry__time {
   flex: none;
   color: var(--color-text-disabled);
@@ -289,13 +367,28 @@ button.production-entry__content:hover {
   white-space: nowrap;
 }
 
+.production-entry__progress {
+  display: block;
+  height: 0.16rem;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--color-line);
+}
+
+.production-entry__progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-text-secondary);
+}
+
 .production-state {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-3);
-  min-height: 6.5rem;
-  padding: var(--space-4);
+  min-height: 5.5rem;
+  padding: var(--space-3);
   border: 1px dashed var(--color-line);
   border-radius: var(--radius-md);
   background: var(--color-surface-0);
@@ -349,8 +442,8 @@ button.production-entry__content:hover {
   display: grid;
   align-content: center;
   gap: var(--space-2);
-  min-height: 6.5rem;
-  padding: var(--space-4);
+  min-height: 5.5rem;
+  padding: var(--space-3);
 }
 
 .production-skeleton {
@@ -364,6 +457,56 @@ button.production-entry__content:hover {
 
 .production-skeleton--short {
   width: 62%;
+}
+
+/* The composer is shell-owned. These scoped rules only clarify its existing
+   input and context hooks when it shares the production dock. */
+.production-dock:has(.production-shelf) .action-composer {
+  min-height: 3rem;
+  padding: var(--space-1);
+  border-color: var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-1);
+}
+
+.production-dock:has(.production-shelf) .action-composer:focus-within {
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-2);
+}
+
+.production-dock:has(.production-shelf) .action-composer textarea {
+  min-height: 1.5rem;
+  padding-block: var(--space-1);
+}
+
+.production-dock:has(.production-shelf) .action-composer textarea::placeholder {
+  color: var(--color-text-secondary);
+}
+
+.production-dock:has(.production-shelf) .composer-context {
+  max-width: 9rem;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-0);
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.production-dock:has(.production-shelf) .composer-context:hover {
+  border-color: var(--color-line-strong);
+}
+
+/* Shell notifications remain above the dock and never cover its composer. */
+.studio-shell:has(.production-shelf) ~ .toast-mount {
+  max-height: calc(100dvh - var(--topbar-height) - var(--dock-height) - var(--space-8));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.studio-shell:has(.production-shelf) ~ .error-mount {
+  inset-block-end: calc(var(--dock-height) + var(--space-3));
 }
 
 @keyframes production-drawer-in {
@@ -383,12 +526,20 @@ button.production-entry__content:hover {
 
 @media (max-width: 67.9375rem) and (min-width: 48rem) {
   .production-dock:has(.production-shelf) {
-    grid-template-columns: minmax(18rem, 0.8fr) minmax(20rem, 1.2fr);
+    grid-template-columns: minmax(13rem, 0.62fr) minmax(18rem, 1.38fr);
     gap: var(--space-3);
   }
 
   .job-shelf:has(.production-shelf) {
     display: flex;
+  }
+
+  .production-shelf__bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .production-shelf[data-expanded="false"] .production-progress {
+    display: none;
   }
 
   .production-activity-label {

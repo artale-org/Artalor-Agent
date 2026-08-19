@@ -4,6 +4,7 @@ const timestampOf = value => value?.timestamp ?? value?.createdAt ?? value?.crea
 const statusOf = value => String(value?.status ?? value?.state ?? value?.result ?? 'unknown').toLowerCase();
 const ACTIVE_STATUSES = new Set(['active', 'creating', 'generating', 'pending', 'processing', 'queued', 'rendering', 'running', 'started', 'working']);
 const COMPLETE_STATUSES = new Set(['complete', 'completed', 'success', 'succeeded', 'applied', 'done']);
+const ERROR_STATUSES = new Set(['error', 'failed', 'cancelled', 'canceled', 'stopped']);
 
 function snapshotFrom(store) {
   const state = typeof store?.getState === 'function' ? store.getState() : store?.state ?? store ?? {};
@@ -89,28 +90,41 @@ function formatTime(value) {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
 }
 
+function itemPercent(item) {
+  let value = Number(item?.percent ?? item?.progress);
+  if (!Number.isFinite(value)) return null;
+  if (value > 0 && value <= 1) value *= 100;
+  return Math.max(0, Math.min(100, value));
+}
+
 function percentOf(progress, jobs) {
   const candidates = [progress, ...jobs];
   for (const item of candidates) {
-    let value = Number(item?.percent ?? item?.progress);
-    if (!Number.isFinite(value)) continue;
-    if (value > 0 && value <= 1) value *= 100;
-    return Math.max(0, Math.min(100, value));
+    const value = itemPercent(item);
+    if (value !== null) return value;
   }
   const statuses = candidates.map(statusOf);
   return statuses.some(status => COMPLETE_STATUSES.has(status)) ? 100 : 0;
 }
 
 function productionSummary(snapshot, progress, jobs) {
-  const statuses = [progress, ...jobs].filter(Boolean).map(statusOf);
-  const running = statuses.some(status => ACTIVE_STATUSES.has(status)) || Boolean(progress && !COMPLETE_STATUSES.has(statusOf(progress)) && !['error', 'failed', 'cancelled', 'canceled'].includes(statusOf(progress)));
+  const candidates = [progress, ...jobs].filter(Boolean);
+  const statuses = candidates.map(statusOf);
+  const failed = statuses.some(status => ERROR_STATUSES.has(status));
+  const running = !failed && (statuses.some(status => ACTIVE_STATUSES.has(status)) || Boolean(progress && !COMPLETE_STATUSES.has(statusOf(progress))));
   const percent = percentOf(progress, jobs);
-  const current = [progress, ...jobs].find(item => ACTIVE_STATUSES.has(statusOf(item))) ?? progress ?? jobs[0];
+  const current = candidates.find(item => ACTIVE_STATUSES.has(statusOf(item))) ?? progress ?? jobs[0];
+  const state = failed ? 'error' : running ? 'running' : 'complete';
+  const stage = state === 'complete'
+    ? (jobs.length ? 'All jobs finished' : 'Up to date')
+    : state === 'error'
+      ? 'Job needs attention'
+      : current?.stage_label ?? current?.current_node ?? current?.title ?? current?.name ?? 'Working on production';
   return {
-    state: running ? 'running' : 'complete',
-    label: running ? 'Running' : 'Complete',
+    state,
+    label: state === 'error' ? 'Attention' : state === 'running' ? 'Running' : 'Complete',
     percent,
-    stage: current?.stage_label ?? current?.current_node ?? current?.title ?? current?.name ?? snapshot?.project?.status ?? 'Production status',
+    stage,
   };
 }
 
@@ -131,10 +145,10 @@ function renderProgress(summary) {
   return progress;
 }
 
-function renderState(kind, title, detail, actionLabel) {
+function renderState(kind, title, detail, actionLabel, actionName = 'collapse') {
   const state = element('div', `production-state production-state--${kind}`);
   state.setAttribute('role', kind === 'error' ? 'alert' : 'status');
-  const icon = element('span', 'production-state__icon', kind === 'error' ? '!' : kind === 'loading' ? '…' : '○');
+  const icon = element('span', 'production-state__icon', kind === 'error' ? '!' : '○');
   icon.setAttribute('aria-hidden', 'true');
   const copy = element('span', 'production-state__copy');
   copy.append(element('strong', '', title), element('span', '', detail));
@@ -142,7 +156,7 @@ function renderState(kind, title, detail, actionLabel) {
   if (actionLabel) {
     const action = element('button', 'production-state__action', actionLabel);
     action.type = 'button';
-    action.dataset.shelfAction = kind === 'error' ? 'dismiss-error' : 'collapse';
+    action.dataset.shelfAction = actionName;
     state.append(action);
   }
   return state;
@@ -168,9 +182,21 @@ function renderEntry(entry) {
   }
   const top = element('span', 'production-entry__top');
   top.append(element('strong', 'production-entry__title', entry.title));
-  if (entry.timestamp) top.append(element('time', 'production-entry__time', formatTime(entry.timestamp)));
+  const meta = element('span', 'production-entry__meta');
+  if (entry.status !== 'unknown') meta.append(element('span', 'production-entry__status', entry.status));
+  if (entry.timestamp) meta.append(element('time', 'production-entry__time', formatTime(entry.timestamp)));
+  if (meta.children.length) top.append(meta);
   content.append(top);
   if (entry.detail && entry.detail !== entry.title) content.append(element('span', 'production-entry__detail', entry.detail));
+  const percent = entry.source === 'job' ? itemPercent(entry.raw) : null;
+  if (percent !== null) {
+    const progress = element('span', 'production-entry__progress');
+    const fill = element('span', 'production-entry__progress-fill');
+    fill.style.width = `${percent}%`;
+    progress.setAttribute('aria-label', `${Math.round(percent)}% complete`);
+    progress.append(fill);
+    content.append(progress);
+  }
   item.append(content);
   return item;
 }
@@ -179,12 +205,20 @@ function renderDrawer(entries, error) {
   const drawer = element('div', 'production-drawer');
   drawer.id = 'studio-production-activity';
   drawer.setAttribute('aria-label', 'Production activity');
+  const header = element('header', 'production-drawer__header');
+  const heading = element('span', 'production-drawer__title');
+  heading.append(element('strong', '', 'Production activity'), element('span', '', entries.length ? `${entries.length} recent updates` : 'Status and history'));
+  const close = element('button', 'production-drawer__close', 'Close');
+  close.type = 'button';
+  close.dataset.shelfAction = 'collapse';
+  header.append(heading, close);
+  drawer.append(header);
   if (error) {
-    drawer.append(renderState('error', 'Activity temporarily unavailable', error?.message ?? 'The status feed will retry automatically.', 'Dismiss'));
+    drawer.append(renderState('error', 'Could not refresh activity', error?.message ?? 'Check the connection and try again.', 'Retry', 'retry'));
     return drawer;
   }
   if (!entries.length) {
-    drawer.append(renderState('empty', 'No production activity yet', 'Workflow, Studio edits, and Copilot actions will appear here.', 'Close'));
+    drawer.append(renderState('empty', 'No activity yet', 'Workflow jobs, Studio edits, and Copilot actions will appear here.', 'Close'));
     return drawer;
   }
   const labels = { workflow: 'Workflow', studio: 'Studio edits', copilot: 'Copilot' };
@@ -215,6 +249,7 @@ function renderShelf(root, snapshot, progress, expanded, error, loading) {
   toggle.dataset.shelfAction = 'toggle';
   toggle.setAttribute('aria-expanded', String(expanded));
   toggle.setAttribute('aria-controls', 'studio-production-activity');
+  toggle.setAttribute('aria-label', `${summary.label}; ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}; ${expanded ? 'hide' : 'show'} production activity`);
   const chip = element('span', 'production-summary-chip', summary.label);
   chip.dataset.status = summary.state;
   const jobCount = element('span', 'production-jobs-count', `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}`);
@@ -231,13 +266,14 @@ function renderShelf(root, snapshot, progress, expanded, error, loading) {
 }
 
 /** Mount the compact Studio production status shelf. */
-export function mount({ root, store, jobsRoot = document.getElementById('studio-jobs') }) {
+export function mount({ root, store, api, jobsRoot = document.getElementById('studio-jobs') }) {
   if (!root) return { destroy() {} };
   let progress = null;
   let progressError = null;
   let expanded = false;
   let loading = false;
   let destroyed = false;
+  let activeTaskId = valueId(snapshotFrom(store)?.project);
 
   if (jobsRoot) {
     jobsRoot.replaceChildren();
@@ -246,7 +282,30 @@ export function mount({ root, store, jobsRoot = document.getElementById('studio-
 
   const render = () => {
     if (destroyed) return;
-    renderShelf(root, snapshotFrom(store), progress, expanded, progressError, loading);
+    const focusedAction = root.contains(document.activeElement) ? document.activeElement?.dataset?.shelfAction : null;
+    const snapshot = snapshotFrom(store);
+    activeTaskId = valueId(snapshot?.project) ?? activeTaskId;
+    renderShelf(root, snapshot, progress, expanded, progressError, loading);
+    if (focusedAction) root.querySelector(`[data-shelf-action="${focusedAction}"]`)?.focus({ preventScroll: true });
+  };
+  const retryProgress = async () => {
+    if (loading) return;
+    if (!activeTaskId || typeof api?.getProgress !== 'function') {
+      progressError = new Error('Automatic retry is still active. Check the connection and try again shortly.');
+      render();
+      return;
+    }
+    loading = true;
+    progressError = null;
+    render();
+    try {
+      progress = await api.getProgress(activeTaskId);
+    } catch (error) {
+      progressError = error instanceof Error ? error : new Error('The production status feed could not be refreshed.');
+    } finally {
+      loading = false;
+      render();
+    }
   };
   const onClick = event => {
     const entity = event.target.closest('[data-entity-kind][data-entity-id]');
@@ -260,7 +319,10 @@ export function mount({ root, store, jobsRoot = document.getElementById('studio-
     if ((!action || !root.contains(action)) && (!clickedBar || !root.contains(clickedBar))) return;
     if (action?.dataset.shelfAction === 'toggle' || (!action && clickedBar)) expanded = !expanded;
     if (action?.dataset.shelfAction === 'collapse') expanded = false;
-    if (action?.dataset.shelfAction === 'dismiss-error') progressError = null;
+    if (action?.dataset.shelfAction === 'retry') {
+      void retryProgress();
+      return;
+    }
     render();
   };
   const onKeyDown = event => {
@@ -270,12 +332,14 @@ export function mount({ root, store, jobsRoot = document.getElementById('studio-
     root.querySelector('[data-shelf-action="toggle"]')?.focus();
   };
   const onProgress = event => {
+    activeTaskId = event.detail?.taskId ?? activeTaskId;
     progress = event.detail?.progress ?? event.detail ?? null;
     progressError = null;
     loading = false;
     render();
   };
   const onProgressError = event => {
+    activeTaskId = event.detail?.taskId ?? activeTaskId;
     progressError = event.detail?.error ?? new Error('The production status feed could not be refreshed.');
     loading = false;
     render();
