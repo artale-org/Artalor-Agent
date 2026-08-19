@@ -1893,6 +1893,58 @@ kbd {
     inset-inline-end: calc(var(--studio-context-width) + var(--space-4));
 }
 
+.mode-tab {
+    display: flex;
+    min-width: 7.5rem;
+    min-height: 2.5rem;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0.1rem;
+    padding: var(--space-1) var(--space-3);
+    line-height: 1.1;
+    text-align: start;
+}
+
+.mode-tab-title,
+.mode-tab-subtitle {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mode-tab-title {
+    color: currentColor;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+}
+
+.mode-tab-subtitle {
+    color: var(--color-text-tertiary);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-regular);
+}
+
+.mode-tab.is-active .mode-tab-subtitle {
+    color: var(--color-text-secondary);
+}
+
+@media (max-width: 80rem) {
+    .mode-tab {
+        min-width: 4.75rem;
+        min-height: 2rem;
+        align-items: center;
+        padding-inline: var(--space-3);
+        text-align: center;
+    }
+
+    .mode-tab-subtitle {
+        display: none;
+    }
+}
+
 @media (max-width: 85.9375rem) {
     .studio-shell {
         --studio-navigator-width: 16rem;
