@@ -7,8 +7,8 @@
   --canvas-text: var(--color-text-primary);
   --canvas-muted: var(--color-text-tertiary);
   --canvas-secondary: var(--color-text-secondary);
-  --canvas-accent: #a99cff;
-  --canvas-accent-soft: #a99cff24;
+  --canvas-accent: var(--color-text-primary);
+  --canvas-accent-soft: var(--color-line-strong);
   --canvas-ready: #55d6a0;
   --canvas-ready-soft: #55d6a01c;
   --canvas-generating: #66adff;
@@ -28,6 +28,7 @@
   color: var(--canvas-text);
   background: var(--canvas-bg);
   overflow: hidden;
+  container-type: inline-size;
 }
 
 .canvas-toolbar {
@@ -97,7 +98,7 @@
 
 .canvas-button,
 .canvas-zoom-controls__button {
-  height: 1.9rem;
+  height: 2.25rem;
   border: 1px solid var(--canvas-line);
   color: var(--canvas-secondary);
   background: var(--color-surface-2);
@@ -129,14 +130,14 @@
 }
 
 .canvas-zoom-controls {
-  height: 1.9rem;
+  height: 2.25rem;
   overflow: hidden;
   border: 1px solid var(--canvas-line);
   border-radius: var(--radius-sm);
   background: var(--color-surface-0);
 }
 .canvas-zoom-controls__button {
-  width: 1.85rem;
+  width: 2.25rem;
   padding: 0;
   border-width: 0;
   border-radius: 0;
@@ -151,9 +152,17 @@
   box-shadow: inset 1px 0 var(--canvas-line), inset -1px 0 var(--canvas-line);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
-  line-height: 1.8rem;
+  line-height: 2.15rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+.canvas-zoom-controls.is-adjusting {
+  border-color: var(--canvas-line-strong);
+  background: var(--color-surface-3);
+}
+.canvas-zoom-controls.is-adjusting .canvas-zoom {
+  color: var(--canvas-text);
+  font-weight: var(--weight-semibold);
 }
 
 .canvas-viewport {
@@ -190,6 +199,7 @@
   transform-origin: 0 0;
   will-change: transform;
 }
+.canvas-viewport.is-navigating .canvas-world { transition: transform 220ms var(--ease-standard); }
 
 .canvas-lane {
   position: absolute;
@@ -215,9 +225,19 @@
   font-size: var(--text-xs);
   white-space: nowrap;
 }
+.canvas-lane__eyebrow {
+  flex: none;
+  padding: 0.12rem 0.32rem;
+  color: var(--canvas-muted);
+  border: 1px solid var(--canvas-line);
+  border-radius: var(--radius-pill);
+  font-size: 0.52rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
 .canvas-lane__name {
   overflow: hidden;
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
   text-overflow: ellipsis;
 }
 .canvas-lane__count {
@@ -256,8 +276,10 @@
   outline-offset: 3px;
 }
 .canvas-card.is-selected {
+  z-index: 2;
   border-color: var(--canvas-accent);
-  box-shadow: 0 0 0 1px var(--canvas-accent-soft), 0 0.8rem 2rem #00000080;
+  background: var(--color-surface-3);
+  box-shadow: 0 0 0 2px var(--canvas-accent-soft), 0 0.8rem 2rem #00000080;
 }
 .canvas-card.is-selected::after {
   content: "";
@@ -348,11 +370,13 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
+  display: -webkit-box;
   font-size: var(--text-md);
   font-weight: var(--weight-semibold);
   line-height: 1.25;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .canvas-card__meta {
   gap: var(--space-2);
@@ -402,6 +426,14 @@
   background: var(--canvas-error-soft);
 }
 
+.canvas-selection-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .canvas-hint {
   position: absolute;
   right: var(--space-3);
@@ -428,13 +460,20 @@
 .canvas-empty__title { color: var(--canvas-secondary); font-size: var(--text-md); }
 .canvas-empty__copy { color: var(--canvas-muted); font-size: var(--text-xs); }
 
-@media (max-width: 54rem) {
+@container (max-width: 40rem) {
   .canvas-toolbar {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2);
   }
   .canvas-status-summary { display: none; }
   .canvas-button:not(.canvas-button--primary) { display: none; }
+  .canvas-toolbar__count { display: none; }
+  .canvas-toolbar__controls { gap: var(--space-1); }
+  .canvas-button { padding: 0 var(--space-2); }
+}
+
+@media (max-width: 54rem) {
+  .canvas-toolbar { gap: var(--space-2); }
 }
 
 @media (max-width: 38rem) {

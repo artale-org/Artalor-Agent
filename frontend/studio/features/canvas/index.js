@@ -52,7 +52,10 @@ function statusFor(shot, take) {
 }
 
 function sceneFor(shot) {
-  return String(first(shot.sceneTitle, shot.sceneName, shot.sceneId, shot.scene_id, "Main scene"));
+  const raw = String(first(shot.sceneTitle, shot.sceneName, shot.sceneId, shot.scene_id, "Main scene"));
+  const label = raw.replace(/^scene[:/_-]*/i, "").replace(/[_-]+/g, " ").trim();
+  if (!label || label.toLowerCase() === "main") return "Main scene";
+  return label.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 export function resolveCanvasTaskId(snapshot, location = globalThis.location) {
@@ -176,7 +179,9 @@ export function mount({ root, store, api }) {
 
   const canvasHint = element("div", "canvas-hint", "Drag to arrange · Scroll to zoom");
   canvasHint.setAttribute("aria-hidden", "true");
-  viewport.append(canvasHint);
+  const selectionStatus = element("div", "canvas-selection-status");
+  selectionStatus.setAttribute("aria-live", "polite");
+  viewport.append(canvasHint, selectionStatus);
   shell.append(toolbar, viewport);
   root.replaceChildren(shell);
 
@@ -189,19 +194,28 @@ export function mount({ root, store, api }) {
   let interaction = null;
   const activePointers = new Map();
   let pinch = null;
+  let lastSelectedId = null;
+  let zoomFeedbackTimer = 0;
+  let isFitView = true;
   const optimisticPositions = new Map();
 
-  function applyTransform() {
+  function applyTransform(showFeedback = false) {
     world.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`;
     zoomLabel.value = `${Math.round(transform.scale * 100)}%`;
     zoomLabel.textContent = zoomLabel.value;
     viewport.dataset.zoom = String(Math.round(transform.scale * 100));
+    if (showFeedback) {
+      zoomGroup.classList.add("is-adjusting");
+      clearTimeout(zoomFeedbackTimer);
+      zoomFeedbackTimer = setTimeout(() => zoomGroup.classList.remove("is-adjusting"), 420);
+    }
   }
 
   function fit() {
     if (!nodes.length) return;
     transform = fitTransform(nodes, viewport.clientWidth, viewport.clientHeight);
-    applyTransform();
+    isFitView = true;
+    applyTransform(true);
   }
 
   function zoomFromCenter(factor) {
@@ -209,15 +223,42 @@ export function mount({ root, store, api }) {
     zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, transform.scale * factor);
   }
 
+  function revealCard(entry) {
+    if (!entry) return;
+    const view = viewport.getBoundingClientRect();
+    const rect = entry.card.getBoundingClientRect();
+    const inset = 18;
+    let dx = 0;
+    let dy = 0;
+    if (rect.left < view.left + inset) dx = view.left + inset - rect.left;
+    else if (rect.right > view.right - inset) dx = view.right - inset - rect.right;
+    if (rect.top < view.top + inset) dy = view.top + inset - rect.top;
+    else if (rect.bottom > view.bottom - inset) dy = view.bottom - inset - rect.bottom;
+    if (!dx && !dy) return;
+    transform.x += dx;
+    transform.y += dy;
+    isFitView = false;
+    viewport.classList.add("is-navigating");
+    applyTransform();
+    setTimeout(() => viewport.classList.remove("is-navigating"), 260);
+  }
+
   function updateSelection() {
     const selection = selectionFrom(store);
-    const selectedId = first(selection.shotId, selection.shot?.id, selection.selectedShotId);
+    const value = first(selection.shotId, selection.shot?.id, selection.selectedShotId);
+    const selectedId = value === undefined || value === null ? null : String(value);
     cards.forEach(({ card }, shotId) => {
-      const selected = String(shotId) === String(selectedId);
+      const selected = String(shotId) === selectedId;
       card.classList.toggle("is-selected", selected);
       card.setAttribute("aria-selected", String(selected));
       card.dataset.selected = String(selected);
     });
+    if (selectedId && lastSelectedId !== null && selectedId !== lastSelectedId) {
+      const entry = cards.get(selectedId);
+      selectionStatus.textContent = entry ? `Selected ${first(entry.shot.title, entry.shot.name, "shot")}` : "";
+      requestAnimationFrame(() => revealCard(entry));
+    }
+    lastSelectedId = selectedId;
   }
 
   function createCard(shot, node, take, index) {
@@ -310,6 +351,7 @@ export function mount({ root, store, api }) {
       section.style.transform = `translate(${lane.x}px, ${lane.y}px)`;
       const label = element("div", "canvas-lane__label");
       label.append(
+        element("span", "canvas-lane__eyebrow", "Scene"),
         element("span", "canvas-lane__name", lane.label),
         element("span", "canvas-lane__count", `${lane.nodes.length} shot${lane.nodes.length === 1 ? "" : "s"}`),
       );
@@ -450,7 +492,8 @@ export function mount({ root, store, api }) {
       x: px - worldX * scale,
       y: py - worldY * scale,
     };
-    applyTransform();
+    isFitView = false;
+    applyTransform(true);
   }
 
   function onPointerMove(event) {
@@ -465,6 +508,7 @@ export function mount({ root, store, api }) {
     if (interaction.type === "pan") {
       transform.x = interaction.origin.x + event.clientX - interaction.x;
       transform.y = interaction.origin.y + event.clientY - interaction.y;
+      isFitView = false;
       applyTransform();
       return;
     }
@@ -533,12 +577,18 @@ export function mount({ root, store, api }) {
   resetButton.addEventListener("click", resetLayout);
   zoomOutButton.addEventListener("click", () => zoomFromCenter(1 / 1.16));
   zoomInButton.addEventListener("click", () => zoomFromCenter(1.16));
+  const resizeObserver = new ResizeObserver(() => {
+    if (initialized && isFitView) requestAnimationFrame(fit);
+  });
+  resizeObserver.observe(viewport);
   const unsubscribe = store.subscribe?.(render) ?? (() => {});
   render();
 
   return {
     destroy() {
       destroyed = true;
+      clearTimeout(zoomFeedbackTimer);
+      resizeObserver.disconnect();
       unsubscribe();
       viewport.removeEventListener("pointerdown", onViewportPointerDown);
       viewport.removeEventListener("pointermove", onPointerMove);
