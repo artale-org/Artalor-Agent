@@ -167,8 +167,12 @@ function renderTakeButton(take, active, onChoose) {
   const button = el("button", `stage-take${active ? " is-active" : ""}`);
   button.type = "button";
   button.dataset.takeId = take.id;
+  button.setAttribute("role", "radio");
+  button.setAttribute("aria-checked", String(active));
   button.setAttribute("aria-pressed", String(active));
-  button.setAttribute("aria-label", `${active ? "Selected " : "Select "}${take.name || take.role || "take"}, ${versionLabel(take)}`);
+  button.tabIndex = active ? 0 : -1;
+  const stateLabel = [active ? "selected" : "", take.current ? "current" : ""].filter(Boolean).join(" and ");
+  button.setAttribute("aria-label", `${take.name || take.role || "Take"}, ${versionLabel(take)}${stateLabel ? `, ${stateLabel}` : ""}`);
 
   const thumb = el("span", "stage-take__thumb");
   const url = getTakeSourceUrl(take);
@@ -202,13 +206,31 @@ function renderTakeButton(take, active, onChoose) {
 
 function renderFilmstrip(container, takes, activeId, onChoose) {
   container.replaceChildren();
+  container.setAttribute("role", "radiogroup");
+  container.setAttribute("aria-label", "Take variants");
   if (!takes.length) {
     const empty = el("div", "stage-filmstrip__empty");
     empty.append(el("strong", "", "No takes yet"), el("span", "", "Generate or attach media to compare variants here."));
     container.append(empty);
     return;
   }
-  for (const take of [...takes].sort(takeSort)) container.append(renderTakeButton(take, sameId(take.id, activeId), () => onChoose(take)));
+  const ordered = [...takes].sort(takeSort);
+  for (const take of ordered) container.append(renderTakeButton(take, sameId(take.id, activeId), () => onChoose(take)));
+  container.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const focused = event.target.closest("[data-take-id]");
+    if (!focused) return;
+    event.preventDefault();
+    const index = ordered.findIndex((item) => sameId(item.id, focused.dataset.takeId));
+    const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? ordered.length - 1 :
+      (index + (event.key === "ArrowRight" ? 1 : -1) + ordered.length) % ordered.length;
+    const chosen = ordered[nextIndex];
+    onChoose(chosen);
+    requestAnimationFrame(() => {
+      const selectorId = globalThis.CSS?.escape ? CSS.escape(String(chosen.id)) : String(chosen.id).replaceAll('"', '\\"');
+      document.querySelector(`.stage-filmstrip__track [data-take-id="${selectorId}"]`)?.focus();
+    });
+  });
 }
 
 function addRow(list, label, value, { code = false, actions = null } = {}) {
@@ -463,7 +485,6 @@ export function mount({ root, store, api }) {
     const scrollHint = el("span", "stage-filmstrip__hint", "Scroll to compare →");
     browserHeader.append(browserTitle, scrollHint);
     const contact = el("div", "stage-filmstrip__track");
-    contact.setAttribute("role", "list");
     renderFilmstrip(contact, shotTakes, take?.id, choose);
     browser.append(browserHeader, contact);
     workspace.append(viewer, browser);
