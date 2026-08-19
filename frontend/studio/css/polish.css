@@ -71,6 +71,29 @@ body {
     outline-offset: var(--polish-focus-width);
 }
 
+/* Interactive editing surfaces need a ring that remains visible over artwork. */
+:where(.canvas-card, .stage-take, .compose-clip):focus-visible {
+    outline-width: max(var(--polish-focus-width), 2px);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--color-canvas), 0 0 0 6px var(--color-focus);
+}
+
+:where(.studio-project-menu, .production-drawer, .stage-drawer) :focus-visible {
+    scroll-margin-block: var(--space-4);
+}
+
+/* Selection is not communicated by colour alone on keyboard editing surfaces. */
+.canvas-card[aria-selected="true"]::after,
+.stage-take[aria-pressed="true"]::after,
+.compose-clip[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border: 1px solid currentColor;
+    border-radius: inherit;
+    pointer-events: none;
+}
+
 /* Keep truly hidden views out of layout, hit testing, and accessibility navigation. */
 [hidden],
 [aria-hidden="true"][hidden],
@@ -141,6 +164,53 @@ body {
         font-size: max(1em, var(--text-md));
     }
 
+    /* WCAG 2.2 target-size and readable-type floor for compact production UI. */
+    :where(
+        .canvas-toolbar,
+        .stage,
+        .stage-selected-inspector,
+        .compose,
+        .copilot,
+        .production-shelf,
+        .studio-project-menu
+    ) :where(button, input:not([type="checkbox"]):not([type="radio"]), select, summary) {
+        min-block-size: 2.25rem;
+    }
+
+    :where(
+        .canvas-toolbar,
+        .stage,
+        .stage-selected-inspector,
+        .compose,
+        .copilot,
+        .production-shelf,
+        .studio-project-menu
+    ) :where(button, summary) {
+        min-inline-size: 2rem;
+    }
+
+    :where(
+        .canvas-toolbar,
+        .stage,
+        .stage-selected-inspector,
+        .compose,
+        .copilot,
+        .production-shelf,
+        .studio-project-menu
+    ) :where(button, input, select, summary, label, small, output) {
+        font-size: max(var(--text-xs), 0.75rem) !important;
+    }
+
+    :where(.canvas-toolbar, .stage, .compose, .copilot, .production-shelf, .studio-project-menu)
+    :where(button, summary) {
+        padding-inline: max(var(--space-2), 0.5rem);
+    }
+
+    /* Timeline trim handles keep their visual restraint but expose a 24px path target. */
+    .compose-clip__handle {
+        min-inline-size: 1.5rem;
+    }
+
     .studio-shell {
         inline-size: 100%;
         max-inline-size: 100vw;
@@ -198,5 +268,17 @@ body {
 
     .skeleton {
         background-position: 0 0;
+    }
+}
+
+@media (forced-colors: active) {
+    :where(.studio-shell, .studio-modal) :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+        outline-color: Highlight;
+    }
+
+    :where(.canvas-card, .stage-take, .compose-clip)[aria-selected="true"],
+    :where(.canvas-card, .stage-take, .compose-clip)[aria-pressed="true"] {
+        border-color: Highlight;
+        forced-color-adjust: none;
     }
 }
