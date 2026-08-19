@@ -269,6 +269,13 @@ function projectTitle(project) {
   const taskId = project?.taskId ?? project?.task_id;
   const supplied = labelOf(project, '');
   if (supplied && !sameId(supplied, id) && !sameId(supplied, taskId) && !String(id ?? '').endsWith(`:${supplied}`)) return supplied;
+  const generated = String(firstValue(taskId, supplied, id, '')).match(/^(.+?)_(20\d{12})$/);
+  if (generated) {
+    const [, stem, stamp] = generated;
+    const date = new Date(`${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(8, 10)}:${stamp.slice(10, 12)}:${stamp.slice(12, 14)}`);
+    const workflow = humanize(stem.replace(/_langgraph$/, '').replace(/_creation$/, ''), 'Production');
+    if (!Number.isNaN(date.getTime())) return `${workflow} · ${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  }
   return humanize(firstValue(taskId, supplied, id), 'Untitled production');
 }
 
@@ -281,37 +288,52 @@ function renderProjectPicker(root, projects, onSelect) {
 
   const trigger = node('button', 'project-picker studio-project-trigger');
   trigger.type = 'button';
+  trigger.id = 'studio-project-trigger';
+  trigger.dataset.currentProjectId = '';
+  trigger.dataset.projectTitle = 'Choose a production';
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-expanded', 'false');
-  const avatar = node('span', 'project-avatar', 'P');
+  trigger.setAttribute('aria-controls', 'studio-project-menu');
+  const avatar = node('span', 'project-avatar studio-project-avatar', 'P');
   avatar.setAttribute('aria-hidden', 'true');
-  const breadcrumb = node('span', 'breadcrumb');
-  const parent = node('span', 'breadcrumb-parent', 'Projects');
+  const breadcrumb = node('span', 'breadcrumb studio-project-breadcrumb');
+  breadcrumb.setAttribute('aria-label', 'Project breadcrumb');
+  const parent = node('span', 'breadcrumb-parent studio-project-workflow', 'Productions');
   const separator = node('span', 'studio-project-separator', '›');
   separator.setAttribute('aria-hidden', 'true');
   const current = node('strong', 'studio-project-current', 'Choose a production');
+  current.title = 'Choose a production';
   breadcrumb.append(parent, separator, current);
   const chevron = node('span', 'chevron studio-project-chevron', '⌄');
   chevron.setAttribute('aria-hidden', 'true');
   trigger.append(avatar, breadcrumb, chevron);
 
-  const menu = node('section', 'studio-project-menu');
-  menu.hidden = true;
-  menu.setAttribute('role', 'dialog');
-  menu.setAttribute('aria-label', 'Choose a production');
+  const menu = node('dialog', 'studio-modal studio-project-menu');
+  menu.id = 'studio-project-menu';
+  menu.setAttribute('aria-modal', 'true');
+  menu.setAttribute('aria-labelledby', 'studio-project-menu-title');
+  menu.setAttribute('aria-busy', 'false');
   const menuHeader = node('header', 'studio-project-menu-header');
   const menuTitle = node('div', 'studio-project-menu-title');
+  menuTitle.id = 'studio-project-menu-title';
   menuTitle.append(node('span', 'eyebrow', 'Productions'), node('strong', '', 'Open a project'));
   const count = node('span', 'studio-project-count', `${normalized.length} total`);
+  count.setAttribute('role', 'status');
+  count.setAttribute('aria-live', 'polite');
   menuHeader.append(menuTitle, count);
   const searchWrap = node('label', 'studio-project-search-wrap');
   searchWrap.append(node('span', 'sr-only', 'Search projects'));
-  const search = node('input', 'studio-project-search');
+  const search = node('input', 'studio-project-picker studio-project-dialog-search');
+  search.id = 'studio-project-search';
   search.type = 'search';
+  search.autofocus = true;
   search.placeholder = 'Search title, type, or task ID';
   search.autocomplete = 'off';
+  search.spellcheck = false;
+  search.setAttribute('aria-controls', 'studio-project-results');
   searchWrap.append(search);
   const results = node('div', 'studio-project-results');
+  results.id = 'studio-project-results';
   menu.append(menuHeader, searchWrap, results);
   root.replaceChildren(trigger, menu);
 
@@ -325,24 +347,17 @@ function renderProjectPicker(root, projects, onSelect) {
     const button = node('button', 'studio-project-option');
     button.type = 'button';
     button.dataset.projectId = project._id;
+    button.dataset.projectTitle = projectTitle(project);
+    button.dataset.projectWorkflow = String(firstValue(project.workflowType, project.workflow_type, ''));
     button.setAttribute('aria-current', String(project._id === currentId));
+    button.setAttribute('aria-label', `${projectTitle(project)}, ${workflowLabel(firstValue(project.workflowType, project.workflow_type))}${project._id === currentId ? ', current production' : ''}`);
+    button.title = projectTitle(project);
     const media = node('span', 'studio-project-option-media');
-    const thumbnailUrl = firstValue(project.thumbnail, project.thumbnailUrl, project.thumbnail_url);
-    if (thumbnailUrl) {
-      const image = node('img', 'studio-project-option-image');
-      image.src = thumbnailUrl;
-      image.alt = '';
-      image.loading = 'lazy';
-      image.addEventListener('error', () => media.replaceChildren(node('span', 'studio-project-option-fallback', projectTitle(project).slice(0, 1).toUpperCase() || 'P')), { once: true });
-      media.append(image);
-    } else {
-      media.append(node('span', 'studio-project-option-fallback', projectTitle(project).slice(0, 1).toUpperCase() || 'P'));
-    }
+    media.append(node('span', 'studio-project-option-fallback', projectTitle(project).slice(0, 1).toUpperCase() || 'P'));
     const copy = node('span', 'studio-project-option-copy');
     copy.append(node('strong', '', projectTitle(project)));
     const metadata = [workflowLabel(firstValue(project.workflowType, project.workflow_type)), project.asset_count !== undefined ? `${project.asset_count} assets` : '', formatDate(firstValue(project.modifiedAt, project.modified))].filter(Boolean).join(' · ');
     copy.append(node('small', '', metadata));
-    if (project.description) copy.append(node('span', 'studio-project-option-description', project.description));
     const state = node('span', 'studio-project-option-state', recent ? 'Recent' : humanize(project.status, 'Project'));
     button.append(media, copy, state);
     button.addEventListener('click', () => {
@@ -360,7 +375,9 @@ function renderProjectPicker(root, projects, onSelect) {
     const recents = recentIds();
     const recentSet = new Set(recents);
     const filtered = normalized.filter(matchesSearch);
+    count.textContent = search.value.trim() ? `${filtered.length} of ${normalized.length}` : `${normalized.length} total`;
     const ordered = [...filtered].sort((left, right) => {
+      if (left._id === currentId || right._id === currentId) return left._id === currentId ? -1 : 1;
       const leftIndex = recents.indexOf(left._id);
       const rightIndex = recents.indexOf(right._id);
       if (leftIndex >= 0 || rightIndex >= 0) return (leftIndex < 0 ? 999 : leftIndex) - (rightIndex < 0 ? 999 : rightIndex);
@@ -378,8 +395,10 @@ function renderProjectPicker(root, projects, onSelect) {
     const appendGroup = (title, group) => {
       if (!group.length) return;
       const section = node('section', 'studio-project-group');
+      section.dataset.projectGroup = title.toLowerCase().replace(/\s+/g, '-');
       section.append(node('h3', 'studio-project-group-title', title));
       const list = node('div', 'studio-project-list');
+      list.setAttribute('aria-label', title);
       group.forEach(project => list.append(projectButton(project, recentSet.has(project._id))));
       section.append(list);
       results.append(section);
@@ -388,21 +407,26 @@ function renderProjectPicker(root, projects, onSelect) {
     appendGroup(recentProjects.length ? 'All productions' : 'Productions', otherProjects);
   };
 
-  function closeMenu() {
+  function closeMenu(options = {}) {
     open = false;
-    menu.hidden = true;
+    if (menu.open) menu.close();
     trigger.setAttribute('aria-expanded', 'false');
     trigger.classList.remove('is-open');
+    if (options.restoreFocus) trigger.focus();
   }
 
   function openMenu() {
-    if (busy) return;
+    if (busy || open) return;
     open = true;
-    menu.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     trigger.classList.add('is-open');
     renderResults();
-    requestAnimationFrame(() => search.focus());
+    if (typeof menu.showModal === 'function') menu.showModal();
+    else menu.setAttribute('open', '');
+    search.focus();
+    setTimeout(() => {
+      if (open) search.focus();
+    }, 0);
   }
 
   const toggleMenu = event => {
@@ -410,16 +434,62 @@ function renderProjectPicker(root, projects, onSelect) {
     if (open) closeMenu(); else openMenu();
   };
   const handleOutside = event => {
-    if (open && !root.contains(event.target)) closeMenu();
+    if (open && !root.contains(event.target)) closeMenu({ restoreFocus: true });
+  };
+  const handleBackdrop = event => {
+    if (event.target === menu) closeMenu({ restoreFocus: true });
+  };
+  const handleCancel = event => {
+    event.preventDefault();
+    closeMenu({ restoreFocus: true });
+  };
+  const handleClose = () => {
+    if (!open) return;
+    open = false;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.classList.remove('is-open');
   };
   const handleKeydown = event => {
     if (event.key === 'Escape' && open) {
-      closeMenu();
-      trigger.focus();
+      event.preventDefault();
+      closeMenu({ restoreFocus: true });
+      return;
+    }
+    if (!open) return;
+    const options = [...results.querySelectorAll('.studio-project-option:not(:disabled)')];
+    const focusable = [search, ...options].filter(element => !element.hidden && element.getClientRects().length);
+    if (event.key === 'Tab' && focusable.length) {
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (event.shiftKey && (document.activeElement === first || !menu.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+    const activeIndex = options.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      (options[Math.min(activeIndex + 1, options.length - 1)] ?? search).focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      (activeIndex > 0 ? options[activeIndex - 1] : search).focus();
+    } else if (event.key === 'Home' && document.activeElement !== search && options.length) {
+      event.preventDefault();
+      options[0].focus();
+    } else if (event.key === 'End' && options.length) {
+      event.preventDefault();
+      options[options.length - 1].focus();
     }
   };
   trigger.addEventListener('click', toggleMenu);
   search.addEventListener('input', renderResults);
+  menu.addEventListener('click', handleBackdrop);
+  menu.addEventListener('cancel', handleCancel);
+  menu.addEventListener('close', handleClose);
   document.addEventListener('click', handleOutside);
   document.addEventListener('keydown', handleKeydown);
   renderResults();
@@ -429,22 +499,35 @@ function renderProjectPicker(root, projects, onSelect) {
       const id = typeof projectOrId === 'object' ? canonicalProjectId({ project: projectOrId }, entityId(projectOrId)) : projectOrId;
       currentId = String(id ?? '');
       const listed = normalized.find(project => project._id === currentId);
-      const source = typeof projectOrId === 'object' ? projectOrId : listed;
+      const source = typeof projectOrId === 'object' ? { ...listed, ...projectOrId } : listed;
       const title = source ? projectTitle(source) : humanize(currentId, 'Choose a production');
+      const workflow = workflowLabel(firstValue(source?.workflowType, source?.workflow_type));
       current.textContent = title;
+      current.title = title;
+      parent.textContent = workflow;
+      parent.title = `${workflow} productions`;
       avatar.textContent = title.slice(0, 1).toUpperCase() || 'P';
-      trigger.setAttribute('aria-label', `${title}. Choose another production`);
+      trigger.dataset.currentProjectId = currentId;
+      trigger.dataset.projectTitle = title;
+      trigger.dataset.projectWorkflow = String(firstValue(source?.workflowType, source?.workflow_type, 'production'));
+      trigger.title = `${workflow} · ${title}`;
+      trigger.setAttribute('aria-label', `${workflow}, ${title}. Choose another production`);
       renderResults();
     },
     setBusy(value) {
       busy = Boolean(value);
       trigger.disabled = busy;
       trigger.setAttribute('aria-busy', String(busy));
+      menu.setAttribute('aria-busy', String(busy));
       if (busy) closeMenu();
     },
     destroy() {
+      closeMenu();
       trigger.removeEventListener('click', toggleMenu);
       search.removeEventListener('input', renderResults);
+      menu.removeEventListener('click', handleBackdrop);
+      menu.removeEventListener('cancel', handleCancel);
+      menu.removeEventListener('close', handleClose);
       document.removeEventListener('click', handleOutside);
       document.removeEventListener('keydown', handleKeydown);
     },
@@ -483,14 +566,88 @@ function renderOutline(root, state, selectEntity) {
   const scenes = asList(snapshot.scenes).sort((left, right) => Number(left.index ?? 0) - Number(right.index ?? 0));
   const shots = asList(snapshot.shots).sort((left, right) => Number(left.index ?? 0) - Number(right.index ?? 0));
   const takes = asList(snapshot.takes);
+  const selectedId = String(selection.shotId ?? selection.shot_id ?? '');
+  const signature = JSON.stringify({
+    scenes: scenes.map(scene => [entityId(scene), labelOf(scene, ''), scene.index, scene.shotIds ?? scene.shot_ids]),
+    shots: shots.map(shot => [entityId(shot), shot.sceneId ?? shot.scene_id, labelOf(shot, ''), shot.index, shot.duration, shot.status, shot.shotType ?? shot.shot_type, shot.cameraMovement ?? shot.camera_movement, shot.availability, shot.activeTakeIds ?? shot.active_take_ids]),
+    takes: takes.map(take => [entityId(take), take.shotId ?? take.shot_id, take.role, take.kind, take.status, take.available, take.current, take.selected, take.thumbnailUrl ?? take.thumbnail_url, take.imageUrl ?? take.image_url, take.posterUrl]),
+  });
+
+  const updateActiveShot = () => {
+    let active = null;
+    root.querySelectorAll('.studio-shot-item').forEach(item => {
+      const selected = sameId(item.dataset.shotId, selectedId);
+      item.classList.toggle('is-active', selected);
+      const button = item.querySelector('.studio-shot-button');
+      button?.setAttribute('aria-current', String(selected));
+      if (selected) active = item;
+    });
+    if (root.dataset.activeShotId !== selectedId) {
+      root.dataset.activeShotId = selectedId;
+      if (active && !active.hidden) requestAnimationFrame(() => active.scrollIntoView({ block: 'nearest' }));
+    }
+  };
+
+  if (root.dataset.outlineSignature === signature) {
+    updateActiveShot();
+    return;
+  }
+
+  const previousSearch = root.querySelector('.studio-outline-search')?.value ?? '';
+  const previousFilter = root.querySelector('.studio-outline-filter')?.value ?? 'all';
+  const collapsedScenes = new Set([...root.querySelectorAll('.outline-scene[data-collapsed="true"]')].map(section => section.dataset.sceneId));
   const totalDuration = shots.reduce((sum, shot) => sum + (Number(shot.duration) || 0), 0);
+  const globalIndex = new Map(shots.map((shot, index) => [String(entityId(shot)), index + 1]));
   const fragment = document.createDocumentFragment();
 
-  const header = node('header', 'studio-outline-header');
+  const header = node('header', 'studio-outline-header navigator-section-label');
   const headerCopy = node('div', 'studio-outline-title');
-  headerCopy.append(node('span', 'eyebrow', 'Outline'), node('strong', '', `${shots.length} shot${shots.length === 1 ? '' : 's'}`));
-  header.append(headerCopy, node('span', 'studio-outline-runtime', formatDuration(totalDuration, { empty: 'No runtime' })));
+  headerCopy.append(node('span', 'eyebrow', 'Outline · '), node('strong', 'studio-outline-count', `${shots.length} shot${shots.length === 1 ? '' : 's'}`));
+  const runtime = node('span', 'studio-outline-runtime', formatDuration(totalDuration, { empty: 'No runtime' }));
+  runtime.title = 'Total production runtime';
+  header.append(headerCopy, runtime);
   fragment.append(header);
+
+  if (!shots.length) {
+    const empty = node('div', 'empty-state studio-outline-empty');
+    empty.append(node('span', 'empty-state-icon', '+'), node('strong', '', 'No shots in this production'), node('span', '', 'Your generated shots will appear here.'));
+    fragment.append(empty);
+    root.replaceChildren(fragment);
+    root.dataset.outlineSignature = signature;
+    return;
+  }
+
+  const controls = node('div', 'studio-outline-controls');
+  controls.setAttribute('role', 'search');
+  controls.setAttribute('aria-label', 'Filter production outline');
+  const searchLabel = node('label', 'studio-outline-search-wrap');
+  searchLabel.append(node('span', 'sr-only', 'Search shots'));
+  const search = node('input', 'studio-project-search studio-outline-search');
+  search.type = 'search';
+  search.placeholder = `Search ${shots.length} shots`;
+  search.autocomplete = 'off';
+  search.spellcheck = false;
+  search.value = previousSearch;
+  search.setAttribute('aria-controls', 'studio-outline-sequence');
+  searchLabel.append(search);
+  const filterLabel = node('label', 'studio-outline-filter-wrap');
+  filterLabel.append(node('span', 'sr-only', 'Filter shots by status'));
+  const filter = node('select', 'studio-project-picker studio-outline-filter');
+  filter.setAttribute('aria-controls', 'studio-outline-sequence');
+  const statuses = new Map();
+  shots.forEach(shot => {
+    const title = shotStatus(shot, activeTakeForShot(shot, takes));
+    statuses.set(title.toLowerCase().replace(/\s+/g, '-'), title);
+  });
+  [['all', 'All status'], ...[...statuses].sort((left, right) => left[1].localeCompare(right[1]))].forEach(([value, title]) => {
+    const option = node('option', '', title);
+    option.value = value;
+    filter.append(option);
+  });
+  filter.value = [...filter.options].some(option => option.value === previousFilter) ? previousFilter : 'all';
+  filterLabel.append(filter);
+  controls.append(searchLabel, filterLabel);
+  fragment.append(controls);
 
   const sceneGroups = scenes.map(scene => ({
     scene,
@@ -501,73 +658,131 @@ function renderOutline(root, state, selectEntity) {
   if (ungrouped.length || !sceneGroups.length) sceneGroups.push({ scene: null, shots: ungrouped.length ? ungrouped : shots });
 
   const sequence = node('div', 'studio-outline-sequence');
+  sequence.id = 'studio-outline-sequence';
+  sequence.setAttribute('aria-live', 'polite');
   sceneGroups.forEach((group, sceneIndex) => {
     if (!group.shots.length && sceneGroups.length > 1) return;
-    const section = node('section', 'outline-scene');
-    section.dataset.sceneId = String(entityId(group.scene) ?? 'ungrouped');
+    const sceneId = String(entityId(group.scene) ?? 'ungrouped');
+    const sceneTitle = group.scene ? labelOf(group.scene, `Scene ${sceneIndex + 1}`) : (scenes.length ? 'Additional shots' : 'Sequence');
+    const section = node('section', 'outline-scene studio-outline-scene');
+    section.dataset.sceneId = sceneId;
+    section.dataset.sceneTitle = sceneTitle;
+    section.dataset.collapsed = String(collapsedScenes.has(sceneId));
     const sceneDuration = group.shots.reduce((sum, shot) => sum + (Number(shot.duration) || 0), 0);
+    const readyCount = group.shots.filter(shot => shotStatus(shot, activeTakeForShot(shot, takes)) === 'Ready').length;
     const sceneHeading = node('header', 'outline-scene-heading navigator-section-label');
     const sceneIdentity = node('span', 'outline-scene-identity');
-    sceneIdentity.append(node('span', 'scene-index', String(sceneIndex + 1).padStart(2, '0')), node('strong', '', group.scene ? labelOf(group.scene, `Scene ${sceneIndex + 1}`) : (scenes.length ? 'Additional shots' : 'Sequence')));
-    sceneHeading.append(sceneIdentity, node('span', 'outline-scene-meta', `${group.shots.length} · ${formatDuration(sceneDuration)}`));
+    sceneIdentity.append(node('span', 'scene-index', String(sceneIndex + 1).padStart(2, '0')), node('strong', 'outline-scene-title', ` · ${sceneTitle}`));
+    const summary = node('span', 'outline-scene-meta', `${group.shots.length} shot${group.shots.length === 1 ? '' : 's'} · ${readyCount} ready · ${formatDuration(sceneDuration)}`);
+    const toggle = node('button', 'outline-scene-toggle', collapsedScenes.has(sceneId) ? '+' : '−');
+    toggle.type = 'button';
+    toggle.dataset.sceneToggle = sceneId;
+    toggle.setAttribute('aria-expanded', String(!collapsedScenes.has(sceneId)));
+    toggle.setAttribute('aria-label', `${collapsedScenes.has(sceneId) ? 'Expand' : 'Collapse'} ${sceneTitle}`);
+    sceneHeading.append(sceneIdentity, summary, toggle);
     section.append(sceneHeading);
 
     const list = node('ol', 'scene-list studio-shot-list');
-    group.shots.forEach((shot, index) => {
+    list.id = `studio-scene-${sceneIndex + 1}`;
+    list.hidden = collapsedScenes.has(sceneId);
+    toggle.setAttribute('aria-controls', list.id);
+    group.shots.forEach(shot => {
       const id = entityId(shot);
       if (!id) return;
+      const index = globalIndex.get(String(id));
       const take = activeTakeForShot(shot, takes);
+      const statusText = shotStatus(shot, take);
+      const statusValue = statusText.toLowerCase().replace(/\s+/g, '-');
+      const title = labelOf(shot, `Shot ${index}`);
+      const descriptor = humanize(firstValue(shot.shotType, shot.shot_type, shot.cameraMovement, shot.camera_movement), 'Unspecified framing');
+      const hasMedia = Boolean(firstValue(take?.thumbnailUrl, take?.thumbnail_url, take?.imageUrl, take?.image_url, take?.posterUrl, take?.url, shot.thumbnailUrl, shot.thumbnail_url));
+      const mediaKind = take ? humanize(firstValue(take.kind, take.role), 'Media') : (hasMedia ? 'Media' : 'No media');
       const item = node('li', 'scene-item studio-shot-item');
-      const selected = sameId(selection.shotId ?? selection.shot_id, id);
-      item.classList.toggle('is-active', selected);
+      item.dataset.shotId = String(id);
+      item.dataset.status = statusValue;
+      item.dataset.searchText = [`shot ${index}`, String(index).padStart(2, '0'), title, descriptor, mediaKind, statusText, sceneTitle].join(' ').toLowerCase();
+      item.dataset.hasMedia = String(hasMedia);
       const button = node('button', 'studio-shot-button');
       button.type = 'button';
       button.dataset.entityKind = 'shot';
       button.dataset.entityId = String(id);
-      button.setAttribute('aria-current', String(selected));
-      button.setAttribute('aria-label', `Shot ${index + 1}, ${labelOf(shot, 'Untitled shot')}`);
-
-      const thumbnail = node('span', 'studio-shot-thumbnail');
-      const mediaUrl = firstValue(take?.thumbnailUrl, take?.thumbnail_url, take?.imageUrl, take?.image_url, take?.posterUrl, take?.kind === 'image' ? take?.url : null, shot.thumbnailUrl, shot.thumbnail_url);
-      if (mediaUrl) {
-        const image = node('img', 'studio-shot-thumbnail-image');
-        image.src = mediaUrl;
-        image.alt = '';
-        image.width = 48;
-        image.height = 30;
-        image.loading = 'lazy';
-        image.decoding = 'async';
-        image.addEventListener('error', () => thumbnail.replaceChildren(node('span', 'studio-shot-thumbnail-fallback', String(index + 1).padStart(2, '0'))), { once: true });
-        thumbnail.append(image);
-      } else {
-        thumbnail.append(node('span', 'studio-shot-thumbnail-fallback', String(index + 1).padStart(2, '0')));
-      }
+      button.dataset.shotIndex = String(index);
+      button.setAttribute('aria-current', 'false');
+      button.setAttribute('aria-label', `Shot ${index}, ${title}, ${mediaKind}, ${formatDuration(shot.duration)}, ${statusText}`);
+      button.title = `${String(index).padStart(2, '0')} · ${title}`;
+      const shotIndex = node('span', 'scene-index studio-shot-index', String(index).padStart(2, '0'));
+      shotIndex.setAttribute('aria-hidden', 'true');
       const copy = node('span', 'studio-shot-copy');
-      copy.append(node('strong', '', labelOf(shot, `Shot ${index + 1}`)));
-      const descriptor = firstValue(shot.shotType, shot.shot_type, shot.cameraMovement, shot.camera_movement);
-      copy.append(node('small', '', [descriptor ? humanize(descriptor) : `Shot ${String(index + 1).padStart(2, '0')}`, formatDuration(shot.duration)].filter(Boolean).join(' · ')));
-      const status = node('span', 'scene-status studio-shot-status', shotStatus(shot, take));
-      status.dataset.status = shotStatus(shot, take).toLowerCase().replace(/\s+/g, '-');
-      button.append(thumbnail, copy, status);
+      copy.append(node('strong', 'studio-shot-title', title));
+      copy.append(node('small', 'studio-shot-meta', `${descriptor} · ${mediaKind} · ${formatDuration(shot.duration)}`));
+      const status = node('span', 'scene-status studio-shot-status', statusText);
+      status.dataset.status = statusValue;
+      button.append(shotIndex, copy, status);
       item.append(button);
       list.append(item);
     });
     section.append(list);
     sequence.append(section);
   });
+  fragment.append(sequence);
 
-  if (!shots.length) {
-    const empty = node('div', 'empty-state studio-outline-empty');
-    empty.append(node('span', 'empty-state-icon', '+'), node('strong', '', 'No shots in this production'), node('span', '', 'Your generated shots will appear here.'));
-    fragment.append(empty);
-  } else {
-    fragment.append(sequence);
-  }
+  const noResults = node('div', 'empty-state studio-outline-empty studio-outline-no-results');
+  noResults.hidden = true;
+  noResults.append(node('span', 'empty-state-icon', '⌕'), node('strong', '', 'No matching shots'), node('span', '', 'Try another title, scene, or status.'));
+  fragment.append(noResults);
   root.replaceChildren(fragment);
+  root.dataset.outlineSignature = signature;
+
+  const applyFilters = () => {
+    const query = search.value.trim().toLowerCase();
+    const status = filter.value;
+    let visibleCount = 0;
+    root.querySelectorAll('.outline-scene').forEach(section => {
+      let sceneCount = 0;
+      section.querySelectorAll('.studio-shot-item').forEach(item => {
+        const visible = (!query || item.dataset.searchText.includes(query)) && (status === 'all' || item.dataset.status === status);
+        item.hidden = !visible;
+        if (visible) sceneCount += 1;
+      });
+      section.hidden = sceneCount === 0;
+      const list = section.querySelector('.studio-shot-list');
+      if (list) list.hidden = section.dataset.collapsed === 'true' && !query && status === 'all';
+      visibleCount += sceneCount;
+    });
+    noResults.hidden = visibleCount !== 0;
+    headerCopy.querySelector('.studio-outline-count').textContent = query || status !== 'all' ? `${visibleCount} of ${shots.length} shots` : `${shots.length} shot${shots.length === 1 ? '' : 's'}`;
+    sequence.dataset.visibleShots = String(visibleCount);
+  };
+
+  search.addEventListener('input', applyFilters);
+  filter.addEventListener('change', applyFilters);
   root.onclick = event => {
+    const toggle = event.target.closest('[data-scene-toggle]');
+    if (toggle) {
+      const section = toggle.closest('.outline-scene');
+      const collapsed = section.dataset.collapsed !== 'true';
+      section.dataset.collapsed = String(collapsed);
+      toggle.textContent = collapsed ? '+' : '−';
+      toggle.setAttribute('aria-expanded', String(!collapsed));
+      toggle.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${section.dataset.sceneTitle}`);
+      section.querySelector('.studio-shot-list').hidden = collapsed;
+      return;
+    }
     const button = event.target.closest('[data-entity-kind][data-entity-id]');
     if (button) selectEntity(button.dataset.entityKind, button.dataset.entityId);
   };
+  root.onkeydown = event => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !event.target.matches('.studio-shot-button')) return;
+    const buttons = [...root.querySelectorAll('.studio-shot-item:not([hidden]) .studio-shot-button')].filter(button => !button.closest('.studio-shot-list')?.hidden);
+    const index = buttons.indexOf(event.target);
+    const next = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : event.key === 'ArrowDown' ? buttons[index + 1] : buttons[index - 1];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  };
+  applyFilters();
+  updateActiveShot();
 }
 
 function flattenClips(snapshot) {
@@ -711,6 +926,7 @@ function renderWorkspaceChrome(state) {
     const selected = value === active;
     button.setAttribute('aria-pressed', String(selected));
     button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
     button.classList.toggle('is-active', selected);
   });
   const workspace = document.querySelector('.workspace');
@@ -932,7 +1148,23 @@ async function startStudio() {
     if (!button || !WORKSPACES.includes(workspace)) return;
     storeAdapter.invoke('setWorkspace', workspace);
   };
+  const handleWorkspaceKeydown = event => {
+    const button = event.target.closest('button[data-workspace], button[data-mode]');
+    if (!button || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = [...document.querySelectorAll('.mode-switcher button[data-workspace], .mode-switcher button[data-mode]')]
+      .filter(tab => WORKSPACES.includes(tab.dataset.workspace ?? tab.dataset.mode));
+    const index = tabs.indexOf(button);
+    if (index < 0 || !tabs.length) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? tabs[0]
+      : event.key === 'End' ? tabs.at(-1)
+        : event.key === 'ArrowRight' ? tabs[(index + 1) % tabs.length]
+          : tabs[(index - 1 + tabs.length) % tabs.length];
+    next.focus();
+    storeAdapter.invoke('setWorkspace', next.dataset.workspace ?? next.dataset.mode);
+  };
   document.addEventListener('click', handleWorkspace);
+  document.addEventListener('keydown', handleWorkspaceKeydown);
 
   const loadProjects = async () => {
     renderLoading('Finding productions', 'Checking recent ads, stories, and narratives…');
@@ -965,6 +1197,7 @@ async function startStudio() {
     teardownProject();
     picker.destroy();
     document.removeEventListener('click', handleWorkspace);
+    document.removeEventListener('keydown', handleWorkspaceKeydown);
   }, { once: true });
 }
 
