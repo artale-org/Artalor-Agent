@@ -12,19 +12,29 @@ function mediaUrl(take) {
   return typeof candidate === "string" && candidate.trim() ? candidate.trim() : "";
 }
 
+function formatTime(value) {
+  if (!Number.isFinite(value) || value < 0) return "--:--";
+  const seconds = Math.floor(value % 60).toString().padStart(2, "0");
+  const minutes = Math.floor(value / 60);
+  if (minutes < 60) return `${minutes}:${seconds}`;
+  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${seconds}`;
+}
+
 function fallback(container, title, detail, kind = "preview") {
-  const panel = element("div", "stage-preview__fallback");
+  const panel = element("div", `stage-preview__fallback stage-preview__fallback--${kind}`);
   panel.setAttribute("role", "status");
-  const icon = element("span", "stage-preview__fallback-icon", kind === "audio" ? "♪" : kind === "placeholder" ? "□" : "!");
+  const icon = element("span", "stage-preview__fallback-icon", kind === "audio" ? "♪" : kind === "video" ? "▶" : kind === "placeholder" ? "□" : "!");
   icon.setAttribute("aria-hidden", "true");
-  panel.append(icon, element("strong", "stage-preview__fallback-title", title));
+  const label = element("span", "stage-preview__eyebrow", kind === "placeholder" ? "Placeholder" : `${kind} take`);
+  panel.append(icon, label, element("strong", "stage-preview__fallback-title", title));
   if (detail) panel.append(element("p", "stage-preview__fallback-detail", detail));
   container.replaceChildren(panel);
 }
 
 function attachMediaFailure(media, container, take, onError) {
   const fail = () => {
-    fallback(container, "Preview unavailable", "The selected take has no readable media file. Its details remain available in the inspector.", take?.kind);
+    const kind = take?.kind || "preview";
+    fallback(container, `${kind === "audio" ? "Audio" : kind === "video" ? "Video" : "Preview"} unavailable`, "The source file could not be read. You can still inspect its metadata and source details.", kind);
     onError?.(take);
   };
   media.addEventListener("error", fail, { once: true });
@@ -46,11 +56,57 @@ function renderCard(container, take) {
   if (entries.length) {
     const list = element("dl", "stage-preview__card-facts");
     for (const [key, value] of entries.slice(0, 6)) {
-      list.append(element("dt", "", key.replaceAll("_", " ")), element("dd", "", value));
+      list.append(element("dt", "", key.replaceAll("_", " ")), element("dd", "", typeof value === "boolean" ? (value ? "Yes" : "No") : value));
     }
     card.append(list);
   }
   container.replaceChildren(card);
+}
+
+function renderMediaControls(media, kind) {
+  const controls = element("div", "stage-media-controls");
+  controls.setAttribute("aria-label", `${kind} playback controls`);
+  const play = element("button", "stage-media-controls__button", "Play");
+  play.type = "button";
+  play.setAttribute("aria-label", `Play ${kind}`);
+  const scrubber = element("input", "stage-media-controls__scrubber");
+  scrubber.type = "range";
+  scrubber.min = "0";
+  scrubber.max = "1000";
+  scrubber.step = "1";
+  scrubber.value = "0";
+  scrubber.setAttribute("aria-label", `${kind} position`);
+  const time = element("output", "stage-media-controls__time", "0:00 / --:--");
+  const mute = element("button", "stage-media-controls__button stage-media-controls__button--mute", "Sound");
+  mute.type = "button";
+  mute.setAttribute("aria-label", `Mute ${kind}`);
+
+  const update = () => {
+    const duration = Number.isFinite(media.duration) ? media.duration : NaN;
+    const current = Number.isFinite(media.currentTime) ? media.currentTime : 0;
+    scrubber.value = Number.isFinite(duration) && duration > 0 ? String(Math.round((current / duration) * 1000)) : "0";
+    scrubber.disabled = !Number.isFinite(duration) || duration <= 0;
+    time.textContent = `${formatTime(current)} / ${formatTime(duration)}`;
+    play.textContent = media.paused ? "Play" : "Pause";
+    play.setAttribute("aria-label", `${media.paused ? "Play" : "Pause"} ${kind}`);
+    mute.textContent = media.muted ? "Muted" : "Sound";
+    mute.setAttribute("aria-label", `${media.muted ? "Unmute" : "Mute"} ${kind}`);
+  };
+  play.addEventListener("click", async () => {
+    if (media.paused) {
+      try { await media.play(); } catch { /* Browser reports blocked playback through the media element. */ }
+    } else media.pause();
+    update();
+  });
+  mute.addEventListener("click", () => { media.muted = !media.muted; update(); });
+  scrubber.addEventListener("input", () => {
+    if (Number.isFinite(media.duration)) media.currentTime = (Number(scrubber.value) / 1000) * media.duration;
+    update();
+  });
+  for (const event of ["loadedmetadata", "durationchange", "timeupdate", "play", "pause", "volumechange", "ended"]) media.addEventListener(event, update);
+  controls.append(play, scrubber, time, mute);
+  update();
+  return controls;
 }
 
 function renderAudio(container, take, url, onError) {
@@ -58,13 +114,12 @@ function renderAudio(container, take, url, onError) {
   const artwork = element("div", "stage-preview__audio-art", "♪");
   artwork.setAttribute("aria-hidden", "true");
   const copy = element("div", "stage-preview__audio-copy");
-  copy.append(element("span", "stage-preview__eyebrow", take.role || "Audio"), element("strong", "", take.name || "Audio take"));
+  copy.append(element("span", "stage-preview__eyebrow", take.role || "Audio"), element("strong", "", take.name || "Audio take"), element("span", "stage-preview__audio-status", "Ready to preview"));
   const media = element("audio", "stage-preview__audio");
-  media.controls = true;
   media.preload = "metadata";
   media.src = url;
   attachMediaFailure(media, container, take, onError);
-  panel.append(artwork, copy, media);
+  panel.append(artwork, copy, media, renderMediaControls(media, "audio"));
   container.append(panel);
 }
 
@@ -91,7 +146,8 @@ export function renderPreview(container, take, { onError } = {}) {
     return;
   }
   if (!url || take.available === false) {
-    fallback(container, "Preview unavailable", "The selected take has no readable media file. Its details remain available in the inspector.", kind);
+    const title = kind === "audio" ? "Audio unavailable" : kind === "video" ? "Video unavailable" : "Preview unavailable";
+    fallback(container, title, "This take has no readable source file. Its metadata and source details are still available.", kind);
     return;
   }
   if (kind === "image") {
@@ -108,14 +164,15 @@ export function renderPreview(container, take, { onError } = {}) {
     return;
   }
 
+  const shell = element("div", "stage-preview__media-shell");
   const media = element("video", "stage-preview__video");
-  media.controls = true;
   media.preload = "metadata";
   media.src = url;
   media.playsInline = true;
   if (take.metadata?.poster) media.poster = take.metadata.poster;
   attachMediaFailure(media, container, take, onError);
-  container.append(media);
+  shell.append(media, renderMediaControls(media, "video"));
+  container.append(shell);
 }
 
 export function getTakeSourceUrl(take) {

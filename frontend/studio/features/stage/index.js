@@ -91,6 +91,16 @@ function versionLabel(take) {
   return take?.version === undefined || take?.version === null || take?.version === "" ? "Unversioned" : `v${take.version}`;
 }
 
+function humanizeLabel(value) {
+  return String(value).replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function displayValue(value, label = "") {
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number" && /duration/i.test(label)) return `${value.toFixed(value % 1 ? 2 : 0)} s`;
+  return value;
+}
+
 function takeSort(a, b) {
   const versions = String(a.version ?? "").localeCompare(String(b.version ?? ""), undefined, { numeric: true });
   return versions || String(a.id).localeCompare(String(b.id));
@@ -176,14 +186,15 @@ function renderTakeButton(take, active, onChoose) {
   }
 
   const overlay = el("span", "stage-take__overlay");
-  if (active) overlay.append(el("span", "stage-take__badge", "Selected"));
-  if (take.current) overlay.append(el("span", "stage-take__badge stage-take__badge--muted", "Current"));
+  if (active) overlay.append(el("span", "stage-take__badge", take.current ? "Selected · Current" : "Selected"));
+  else if (take.current) overlay.append(el("span", "stage-take__badge stage-take__badge--current", "Current"));
   thumb.append(overlay);
 
   const text = el("span", "stage-take__text");
   const name = el("strong", "", take.name || take.role || "Untitled take");
   name.title = take.name || take.role || "Untitled take";
-  text.append(name, el("small", "", `${versionLabel(take)} · ${take.available === false ? "Unavailable" : take.kind || "placeholder"}`));
+  const metadata = take.available === false ? "Unavailable" : humanizeLabel(take.kind || "placeholder");
+  text.append(name, el("small", "", `${versionLabel(take)} · ${metadata}`));
   button.append(thumb, text);
   button.addEventListener("click", onChoose);
   return button;
@@ -205,8 +216,9 @@ function addRow(list, label, value, { code = false, actions = null } = {}) {
   const row = el("div", "stage-property");
   const term = el("dt", "", label);
   const detail = el("dd", code ? "stage-property__value stage-property__value--code" : "stage-property__value");
-  const valueNode = el("span", "stage-property__truncate", value);
-  valueNode.title = String(value);
+  const formatted = displayValue(value, label);
+  const valueNode = el("span", "stage-property__truncate", formatted);
+  valueNode.title = String(formatted);
   detail.append(valueNode);
   if (actions) detail.append(actions);
   row.append(term, detail);
@@ -230,8 +242,9 @@ function section(title, rows, { open = true } = {}) {
 
 function narrationBlock(value) {
   const details = el("details", "stage-narration");
-  const summary = el("summary", "", "Narration");
-  const text = el("p", "", value || "No narration written for this shot.");
+  details.open = Boolean(value);
+  const summary = el("summary", "", "Narration script");
+  const text = el("p", "", value || "No narration has been written for this shot.");
   if (!value) text.classList.add("is-empty");
   details.append(summary, text);
   return details;
@@ -245,12 +258,14 @@ function renderInspector(root, { shot, take, snapshot, operationMessage, operati
   const header = el("div", "stage-inspector-header");
   const titleWrap = el("div", "stage-inspector-header__title");
   titleWrap.append(el("span", "stage-inspector-kicker", shotLabel(shot, snapshot)), el("h2", "", shotTitle(shot)));
+  const headerActions = el("div", "stage-inspector-header__actions");
+  const status = el("span", "stage-status-pill", shotStatus(shot, take));
   const edit = el("button", "stage-button stage-button--quiet", "Edit metadata");
   edit.type = "button";
   edit.addEventListener("click", onEdit);
-  header.append(titleWrap, edit);
-  const status = el("span", "stage-status-pill", shotStatus(shot, take));
-  root.append(header, status);
+  headerActions.append(status, edit);
+  header.append(titleWrap, headerActions);
+  root.append(header);
 
   const metadata = shot.metadata && typeof shot.metadata === "object" ? shot.metadata : {};
   const overview = el("dl", "stage-properties");
@@ -282,7 +297,7 @@ function renderInspector(root, { shot, take, snapshot, operationMessage, operati
     addRow(technical, "Availability", take.available === false ? "Unavailable" : "Available");
     addRow(technical, "Role", take.role || "Other");
     addRow(technical, "Version", versionLabel(take));
-    for (const [key, value] of primitiveEntries(take.metadata, ["url", "title", "text", "description", "prompt", "alt", "poster"]).slice(0, 6)) addRow(technical, key.replaceAll("_", " "), value);
+    for (const [key, value] of primitiveEntries(take.metadata, ["url", "title", "text", "description", "prompt", "alt", "poster"]).slice(0, 6)) addRow(technical, humanizeLabel(key), value);
   } else addRow(technical, "Take", "No take selected");
   root.append(section("Technical", technical, { open: false }));
 
@@ -305,7 +320,7 @@ function renderInspector(root, { shot, take, snapshot, operationMessage, operati
       urlActions.append(copy, open);
       addRow(source, "URL", sourceUrl, { code: true, actions: urlActions });
     } else addRow(source, "URL", "No source URL");
-    for (const [key, value] of primitiveEntries(take.source, ["url"]).slice(0, 5)) addRow(source, key.replaceAll("_", " "), value, { code: true });
+    for (const [key, value] of primitiveEntries(take.source, ["url"]).slice(0, 5)) addRow(source, humanizeLabel(key), value, { code: true });
   } else addRow(source, "Source", "No source available");
   root.append(section("Source", source, { open: false }));
 
@@ -443,7 +458,10 @@ export function mount({ root, store, api }) {
 
     const browser = el("section", "stage-filmstrip");
     const browserHeader = el("header", "stage-filmstrip__header");
-    browserHeader.append(el("h2", "", "Take variants"), el("span", "", `${shotTakes.length} ${shotTakes.length === 1 ? "take" : "takes"}`));
+    const browserTitle = el("div", "stage-filmstrip__title");
+    browserTitle.append(el("h2", "", "Take variants"), el("span", "", `${shotTakes.length} ${shotTakes.length === 1 ? "take" : "takes"}`));
+    const scrollHint = el("span", "stage-filmstrip__hint", "Scroll to compare →");
+    browserHeader.append(browserTitle, scrollHint);
     const contact = el("div", "stage-filmstrip__track");
     contact.setAttribute("role", "list");
     renderFilmstrip(contact, shotTakes, take?.id, choose);
