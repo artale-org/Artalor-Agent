@@ -1,3 +1,4 @@
+import { configureImage, subscribeSlice } from "../../core/media.js";
 import {
   clampZoom,
   defaultNodes,
@@ -281,15 +282,14 @@ export function mount({ root, store, api }) {
     const url = mediaUrl(shot, take);
     if (url) {
       const image = element("img", "canvas-card__image");
-      image.src = url;
-      image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.addEventListener("error", () => {
-        image.remove();
-        media.classList.add("is-missing");
-        media.append(element("span", "canvas-card__placeholder", "Media unavailable"));
-      }, { once: true });
+      configureImage(image, {
+        src: url,
+        onError: () => {
+          image.remove();
+          media.classList.add("is-missing");
+          media.append(element("span", "canvas-card__placeholder", "Media unavailable"));
+        },
+      });
       media.append(image);
     } else {
       media.classList.add("is-missing");
@@ -567,6 +567,8 @@ export function mount({ root, store, api }) {
     await Promise.allSettled(pending);
   }
 
+  const zoomOut = () => zoomFromCenter(1 / 1.16);
+  const zoomIn = () => zoomFromCenter(1.16);
   viewport.addEventListener("pointerdown", onViewportPointerDown);
   viewport.addEventListener("pointermove", onPointerMove);
   viewport.addEventListener("pointerup", onPointerEnd);
@@ -575,13 +577,14 @@ export function mount({ root, store, api }) {
   viewport.addEventListener("keydown", onViewportKeyDown);
   fitButton.addEventListener("click", fit);
   resetButton.addEventListener("click", resetLayout);
-  zoomOutButton.addEventListener("click", () => zoomFromCenter(1 / 1.16));
-  zoomInButton.addEventListener("click", () => zoomFromCenter(1.16));
+  zoomOutButton.addEventListener("click", zoomOut);
+  zoomInButton.addEventListener("click", zoomIn);
   const resizeObserver = new ResizeObserver(() => {
     if (initialized && isFitView) requestAnimationFrame(fit);
   });
   resizeObserver.observe(viewport);
-  const unsubscribe = store.subscribe?.(render) ?? (() => {});
+  const unsubscribeSnapshot = subscribeSlice(store, state => state.snapshot ?? state, render);
+  const unsubscribeSelection = subscribeSlice(store, state => state.selection, updateSelection);
   render();
 
   return {
@@ -589,7 +592,8 @@ export function mount({ root, store, api }) {
       destroyed = true;
       clearTimeout(zoomFeedbackTimer);
       resizeObserver.disconnect();
-      unsubscribe();
+      unsubscribeSnapshot();
+      unsubscribeSelection();
       viewport.removeEventListener("pointerdown", onViewportPointerDown);
       viewport.removeEventListener("pointermove", onPointerMove);
       viewport.removeEventListener("pointerup", onPointerEnd);
@@ -598,6 +602,8 @@ export function mount({ root, store, api }) {
       viewport.removeEventListener("keydown", onViewportKeyDown);
       fitButton.removeEventListener("click", fit);
       resetButton.removeEventListener("click", resetLayout);
+      zoomOutButton.removeEventListener("click", zoomOut);
+      zoomInButton.removeEventListener("click", zoomIn);
       root.replaceChildren();
     },
   };

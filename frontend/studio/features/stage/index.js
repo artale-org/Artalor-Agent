@@ -1,4 +1,5 @@
-import { getTakeSourceUrl, renderPreview } from "./preview.js";
+import { configureImage, subscribeSlice } from "../../core/media.js";
+import { getTakeSourceUrl, releasePreview, renderPreview } from "./preview.js";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -179,10 +180,10 @@ function renderTakeButton(take, active, onChoose) {
   const poster = firstValue(take.metadata?.poster, take.poster);
   if ((take.kind === "image" && url) || (take.kind === "video" && poster)) {
     const image = el("img");
-    image.alt = "";
-    image.loading = "lazy";
-    image.src = take.kind === "image" ? url : poster;
-    image.addEventListener("error", () => thumb.replaceChildren(el("span", "stage-take__kind", "Missing")), { once: true });
+    configureImage(image, {
+      src: take.kind === "image" ? url : poster,
+      onError: () => thumb.replaceChildren(el("span", "stage-take__kind", "Missing")),
+    });
     thumb.append(image);
   } else {
     const kind = take.available === false ? "Missing" : take.kind || "Take";
@@ -409,6 +410,7 @@ export function mount({ root, store, api }) {
 
   const render = () => {
     if (destroyed) return;
+    root.querySelectorAll(".stage-preview").forEach(releasePreview);
     const entities = selectedEntities(store, optimisticTakeId);
     const { state, snapshot, selection, shot, shotTakes, take } = entities;
     const activeWorkspace = selection.workspace || state.workspace || "board";
@@ -517,13 +519,19 @@ export function mount({ root, store, api }) {
     }
   };
 
-  const unsubscribe = typeof store.subscribe === "function" ? store.subscribe(render) : null;
+  const stageRenderKey = state => {
+    const snapshot = state?.snapshot ?? state ?? {};
+    const selection = state?.selection ?? {};
+    return [snapshot.revision, selection.shotId, selection.takeId, selection.workspace].join(":");
+  };
+  const unsubscribe = subscribeSlice(store, stageRenderKey, render);
   render();
   return {
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      if (typeof unsubscribe === "function") unsubscribe();
+      unsubscribe();
+      root.querySelectorAll(".stage-preview").forEach(releasePreview);
       shellInspector?.classList.remove("stage-selected-inspector");
       root.replaceChildren();
     },

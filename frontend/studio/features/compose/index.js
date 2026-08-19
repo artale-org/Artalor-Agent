@@ -1,3 +1,4 @@
+import { configureImage, configureMediaElement, createDisposalScope, releaseMediaElement } from '../../core/media.js';
 import {
   activeClipsAtTime,
   buildRuler,
@@ -130,8 +131,7 @@ export function mount({ root, store, api }) {
   const viewerBadge = node('span', 'compose__viewer-badge', 'PROGRAM');
   const video = node('video', 'compose__video');
   video.controls = false;
-  video.preload = 'metadata';
-  video.playsInline = true;
+  configureMediaElement(video);
   const noVideo = emptyState('Preview is being assembled', 'Arrange and trim clips below while the program render becomes available.');
   noVideo.classList.add('compose__video-empty');
   const previewStatus = noVideo.querySelector('.compose-empty__description');
@@ -205,6 +205,7 @@ export function mount({ root, store, api }) {
   let commandPending = false;
   let snapping = true;
   let previewFailed = false;
+  const scope = createDisposalScope();
 
   function reportError(error) {
     root.dispatchEvent(new CustomEvent('compose:error', { detail: error }));
@@ -374,9 +375,7 @@ export function mount({ root, store, api }) {
     const content = node('span', 'compose-clip__content');
     if (clip.thumbnailUrl && track.kind === 'visual') {
       const thumbnail = node('img', 'compose-clip__thumbnail');
-      thumbnail.alt = '';
-      thumbnail.loading = 'lazy';
-      thumbnail.src = clip.thumbnailUrl;
+      configureImage(thumbnail, { src: clip.thumbnailUrl });
       content.append(thumbnail);
     } else {
       content.append(node('span', 'compose-clip__pattern', trackMeta(track).icon));
@@ -528,7 +527,8 @@ export function mount({ root, store, api }) {
       : 'Arrange and trim clips below while the program render becomes available.';
     if (composition.finalVideoUrl && video.getAttribute('src') !== composition.finalVideoUrl) {
       previewFailed = false;
-      video.src = composition.finalVideoUrl;
+      releaseMediaElement(video);
+      configureMediaElement(video, { src: composition.finalVideoUrl });
     }
     if (renderedRevision !== revisionKey) {
       renderedRevision = revisionKey;
@@ -563,25 +563,25 @@ export function mount({ root, store, api }) {
     playButton.title = playing ? 'Pause' : 'Play';
   }
 
-  video.addEventListener('timeupdate', () => updatePlayhead(video.currentTime, true));
-  video.addEventListener('loadedmetadata', () => {
+  scope.listen(video, 'timeupdate', () => updatePlayhead(video.currentTime, true));
+  scope.listen(video, 'loadedmetadata', () => {
     previewFailed = false;
     video.hidden = false;
     noVideo.hidden = true;
     updatePlayhead(video.currentTime, true);
   });
-  video.addEventListener('error', () => {
+  scope.listen(video, 'error', () => {
     previewFailed = true;
     video.hidden = true;
     noVideo.hidden = false;
     previewStatus.textContent = 'Program media could not be loaded. Timeline editing remains available.';
   });
-  video.addEventListener('durationchange', () => updatePlayhead(video.currentTime, true));
-  video.addEventListener('play', updatePlaybackButton);
-  video.addEventListener('pause', updatePlaybackButton);
-  video.addEventListener('ended', updatePlaybackButton);
-  playerFrame.addEventListener('dblclick', togglePlayback);
-  playButton.addEventListener('click', togglePlayback);
+  scope.listen(video, 'durationchange', () => updatePlayhead(video.currentTime, true));
+  scope.listen(video, 'play', updatePlaybackButton);
+  scope.listen(video, 'pause', updatePlaybackButton);
+  scope.listen(video, 'ended', updatePlaybackButton);
+  scope.listen(playerFrame, 'dblclick', togglePlayback);
+  scope.listen(playButton, 'click', togglePlayback);
   previousButton.addEventListener('click', () => updatePlayhead(playheadTime - 1 / 24));
   nextButton.addEventListener('click', () => updatePlayhead(playheadTime + 1 / 24));
   ruler.addEventListener('pointerdown', seekFromPointer);
@@ -635,8 +635,8 @@ export function mount({ root, store, api }) {
       unsubscribe?.();
       cancelAnimationFrame(renderFrame);
       cancelDrag();
-      video.pause();
-      video.removeAttribute('src');
+      scope.dispose();
+      releaseMediaElement(video);
       root.replaceChildren();
       root.classList.remove('compose', 'compose--saving');
     },

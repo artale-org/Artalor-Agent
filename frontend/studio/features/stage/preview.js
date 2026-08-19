@@ -1,3 +1,10 @@
+import {
+  configureImage,
+  configureMediaElement,
+  releaseMediaElement,
+  resolveMediaSource,
+} from "../../core/media.js";
+
 const MEDIA_KINDS = new Set(["image", "video", "audio", "card", "placeholder"]);
 
 function element(tag, className, text) {
@@ -8,8 +15,14 @@ function element(tag, className, text) {
 }
 
 function mediaUrl(take) {
-  const candidate = take?.url || take?.source?.url || take?.metadata?.url;
-  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : "";
+  return resolveMediaSource({
+    ...take,
+    url: take?.url || take?.source?.url || take?.metadata?.url,
+  }, { kind: take?.kind, expectedVersion: take?.version });
+}
+
+export function releasePreview(container) {
+  container?.querySelectorAll?.("video, audio").forEach(releaseMediaElement);
 }
 
 function formatTime(value) {
@@ -116,8 +129,7 @@ function renderAudio(container, take, url, onError) {
   const copy = element("div", "stage-preview__audio-copy");
   copy.append(element("span", "stage-preview__eyebrow", take.role || "Audio"), element("strong", "", take.name || "Audio take"), element("span", "stage-preview__audio-status", "Ready to preview"));
   const media = element("audio", "stage-preview__audio");
-  media.preload = "metadata";
-  media.src = url;
+  configureMediaElement(media, { src: url });
   attachMediaFailure(media, container, take, onError);
   panel.append(artwork, copy, media, renderMediaControls(media, "audio"));
   container.append(panel);
@@ -126,6 +138,7 @@ function renderAudio(container, take, url, onError) {
 /** Render a selected take without interpolating user content into markup. */
 export function renderPreview(container, take, { onError } = {}) {
   if (!container) return;
+  releasePreview(container);
   container.replaceChildren();
 
   if (!take) {
@@ -152,10 +165,16 @@ export function renderPreview(container, take, { onError } = {}) {
   }
   if (kind === "image") {
     const image = element("img", "stage-preview__image");
-    image.alt = take.metadata?.alt || take.name || `${take.role || "Selected"} image take`;
-    image.decoding = "async";
-    image.src = url;
-    attachMediaFailure(image, container, take, onError);
+    configureImage(image, {
+      src: url,
+      alt: take.metadata?.alt || take.name || `${take.role || "Selected"} image take`,
+      lazy: false,
+      fetchPriority: "high",
+      onError: () => {
+        fallback(container, "Preview unavailable", "The source file could not be read. You can still inspect its metadata and source details.", kind);
+        onError?.(take);
+      },
+    });
     container.append(image);
     return;
   }
@@ -166,10 +185,7 @@ export function renderPreview(container, take, { onError } = {}) {
 
   const shell = element("div", "stage-preview__media-shell");
   const media = element("video", "stage-preview__video");
-  media.preload = "metadata";
-  media.src = url;
-  media.playsInline = true;
-  if (take.metadata?.poster) media.poster = take.metadata.poster;
+  configureMediaElement(media, { src: url, poster: take.metadata?.poster });
   attachMediaFailure(media, container, take, onError);
   shell.append(media, renderMediaControls(media, "video"));
   container.append(shell);

@@ -142,6 +142,31 @@ def test_culling_windows_bound_40_shot_and_161_take_dom_work():
     )
 
 
+def test_media_element_configuration_and_release_reload_decoder():
+    run_module(
+        """
+        const mediaElement = {
+          attributes: new Map(), sources: [{ removed: [] }], loaded: 0, paused: false,
+          set src(value) { this.attributes.set('src', value); },
+          get src() { return this.attributes.get('src'); },
+          set poster(value) { this.attributes.set('poster', value); },
+          removeAttribute(name) { this.attributes.delete(name); },
+          querySelectorAll() { return this.sources.map(source => ({ removeAttribute: name => source.removed.push(name) })); },
+          pause() { this.paused = true; },
+          load() { this.loaded++; },
+        };
+        media.configureMediaElement(mediaElement, { src: '/movie.mp4', poster: '/poster.jpg' });
+        assert.equal(mediaElement.preload, 'metadata');
+        assert.equal(mediaElement.src, '/movie.mp4');
+        media.releaseMediaElement(mediaElement);
+        assert.equal(mediaElement.paused, true);
+        assert.equal(mediaElement.attributes.has('src'), false);
+        assert.equal(mediaElement.loaded, 1);
+        assert.deepEqual(mediaElement.sources[0].removed, ['src']);
+        """
+    )
+
+
 def test_slice_subscription_delegates_selector_and_cleanup():
     run_module(
         """
