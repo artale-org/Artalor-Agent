@@ -218,6 +218,21 @@
     color: var(--color-text-tertiary);
 }
 
+.copilot-composer__footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+}
+
+.copilot-composer__footer .copilot-button {
+    width: 100%;
+    max-width: 100%;
+    padding-inline: var(--space-3);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+
 .copilot-suggestions,
 .copilot-plan-card__entities,
 .copilot-operation__entities {
