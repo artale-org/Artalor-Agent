@@ -11,3 +11,17 @@ The command runs importer, Flask API, v1 regression, and Playwright browser test
 Requirements: Python packages `pytest`, `flask`, and `playwright`, plus an installed Playwright Chromium browser. The backend virtual environment does not include pytest in every checkout, so the command intentionally uses the invoking Python interpreter.
 
 Fixture coverage includes complete ad assets, stale absolute paths and multiple versions, a story with no storyboard/video, and a narrative with null/missing versions. API coverage includes revisions, request idempotency, conflicts, traversal rejection, source immutability, atomic overlay failure, command replay, and reload persistence. The browser flow covers project selection, cross-workspace selection, Canvas movement, take selection, clip move/trim, deterministic local Copilot review/apply, Activity, reload persistence, and console/page/network error assertions.
+
+## Live visual QA
+
+Run the independent visual/DOM gate against the already-running Studio server (the script never restarts it):
+
+```bash
+python tests/studio/visual_qa.py --label final
+```
+
+The default target is the narrative Studio v2 URL on `[::1]:9008`. Override it with `--url` when needed. The run captures Board, Stage, and Compose at 1920×1080, 1440×900, 1280×800, and 1024×768. Screenshots and the machine-readable report are written to `/tmp/artalor-studio-v2-<label>-*`; screenshots are review artifacts and must not be committed.
+
+The gate checks page/console/critical-request failures, populated module mounts, project switching, active workspace visibility, six-shot project state, take and clip controls, body overflow, top-level panel overlap, composer/shelf overlap, and a visible initial keyboard-focus indicator. Inspect every image with a VLM as well: DOM geometry cannot judge hierarchy, asset prominence, readability, panel balance, inspector usefulness, timeline finish, Copilot calmness, state clarity, responsive composition, accessibility, or visual consistency. Score those twelve categories from 0–10 and require a target of at least 8 in each, with no category below 7.
+
+For iterative review, preserve separate `--label baseline` and `--label final` runs, send defects to the owning implementation agent with exact screenshot paths and measured overlap evidence, and recapture all twelve states after peer changes.
