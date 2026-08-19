@@ -59,7 +59,8 @@ async function sendCommand(api, store, type, payload) {
 
 function entityButton(entity, store, compact = false) {
   const label = entity.label ?? entity.id;
-  const button = node('button', `copilot-entity-ref${compact ? ' copilot-entity-ref--compact' : ''}`, compact ? label : `${entity.kind} · ${label}`);
+  const kind = String(entity.kind || 'item');
+  const button = node('button', `copilot-entity-ref${compact ? ' copilot-entity-ref--compact' : ''}`, `${kind[0].toUpperCase()}${kind.slice(1)} · ${label}`);
   button.type = 'button';
   button.dataset.entityKind = entity.kind;
   button.dataset.entityId = entity.id;
@@ -108,7 +109,18 @@ function formatTime(value) {
 }
 
 function statusLabel(status) {
-  return ({ planned: 'Ready to review', pending: 'Ready to review', draft: 'Draft', applied: 'Applied', rejected: 'Rejected', error: 'Error' })[status] ?? status;
+  return ({ planned: 'Awaiting approval', pending: 'Awaiting approval', draft: 'Draft', applied: 'Applied to project', rejected: 'Rejected · no changes', error: 'Needs attention' })[status] ?? status;
+}
+
+function operationLabel(type) {
+  const labels = {
+    'shot.update': 'Update shot',
+    'take.select': 'Select take',
+    'clip.move': 'Move clip',
+    'clip.trim': 'Trim clip',
+    'canvas.node.move': 'Move card',
+  };
+  return labels[type] ?? String(type || 'Operation').split('.').map(part => part[0]?.toUpperCase() + part.slice(1)).join(' ');
 }
 
 function contextHeader(host, snapshot, selection, store) {
@@ -117,10 +129,13 @@ function contextHeader(host, snapshot, selection, store) {
   const entities = plan.affectedEntities.filter(entity => entity.kind !== 'project');
   const workspace = String(selection.workspace || 'board');
   const copy = node('div', 'copilot-scope__copy');
-  copy.append(node('span', 'copilot-eyebrow', 'Current scope'), node('strong', 'copilot-scope__title', workspace[0].toUpperCase() + workspace.slice(1)));
-  const summary = entities.length
-    ? entities.slice(-2).map(entity => `${entity.kind} “${entity.label}”`).join(' · ')
-    : 'Project-wide · select an item to narrow the draft';
+  const primary = entities.at(-1);
+  const workspaceLabel = workspace[0].toUpperCase() + workspace.slice(1);
+  copy.append(
+    node('span', 'copilot-eyebrow', 'Working in'),
+    node('strong', 'copilot-scope__title', primary ? `${workspaceLabel} · ${primary.kind}` : workspaceLabel),
+  );
+  const summary = primary?.label ?? 'Project scope · select an item to focus';
   copy.append(node('span', 'copilot-scope__summary', summary));
   host.append(copy);
 
@@ -166,9 +181,21 @@ function planCard(run, store, handlers, selectedIds, index) {
   card.append(request);
   if (run.answer) card.append(node('p', 'copilot-plan-card__answer', run.answer));
 
+  if (status === 'applied' || status === 'rejected') {
+    const confirmation = node('div', 'copilot-result');
+    confirmation.dataset.result = status;
+    confirmation.append(
+      node('strong', '', status === 'applied' ? 'Changes applied' : 'Draft rejected'),
+      node('span', '', status === 'applied'
+        ? `${operations.length} ${operations.length === 1 ? 'step was' : 'steps were'} saved to the project.`
+        : 'No proposed changes were applied.'),
+    );
+    card.append(confirmation);
+  }
+
   if (operations.length) {
     const fieldset = node('fieldset', 'copilot-operations');
-    const legend = node('legend', '', `${operations.length} ${operations.length === 1 ? 'step' : 'steps'} to review`);
+    const legend = node('legend', '', editable ? `${operations.length} ${operations.length === 1 ? 'step' : 'steps'} ready for approval` : `${operations.length} ${operations.length === 1 ? 'step' : 'steps'}`);
     fieldset.append(legend);
     operations.forEach((operation, operationIndex) => {
       const step = node('div', 'copilot-operation');
@@ -184,7 +211,7 @@ function planCard(run, store, handlers, selectedIds, index) {
 
       const copy = node('div', 'copilot-operation__copy');
       const operationHeading = node('div', 'copilot-operation__heading');
-      operationHeading.append(node('strong', '', operation.summary ?? operation.type), node('span', 'copilot-operation__badge', operation.type));
+      operationHeading.append(node('strong', '', operation.summary ?? operationLabel(operation.type)), node('span', 'copilot-operation__badge', operationLabel(operation.type)));
       copy.append(operationHeading);
       const refs = node('div', 'copilot-operation__entities');
       operationEntities(operation, entities).forEach(entity => refs.append(entityButton(entity, store, true)));
@@ -226,12 +253,16 @@ function planCard(run, store, handlers, selectedIds, index) {
     const reject = node('button', 'copilot-button copilot-button--quiet', 'Reject');
     reject.type = 'button';
     reject.disabled = handlers.pending;
+    reject.title = 'Reject draft without applying changes';
     reject.addEventListener('click', handlers.reject);
     actions.append(reject);
     if (operations.length) {
-      const apply = node('button', 'copilot-button copilot-button--primary', 'Apply selected');
+      const selectedCount = selectedIds.size;
+      const apply = node('button', 'copilot-button copilot-button--primary', selectedCount ? `Apply ${selectedCount} ${selectedCount === 1 ? 'step' : 'steps'}` : 'Select a step');
       apply.type = 'button';
-      apply.disabled = handlers.pending || selectedIds.size === 0;
+      apply.setAttribute('aria-label', 'Apply selected');
+      apply.title = 'Apply selected steps to this project';
+      apply.disabled = handlers.pending || selectedCount === 0;
       apply.addEventListener('click', handlers.apply);
       actions.append(apply);
     }
@@ -256,8 +287,8 @@ export function mount({ root, store, api }) {
 
   const modesSection = node('section', 'copilot-mode-section');
   const modesTopline = node('div', 'copilot-mode-section__topline');
-  modesTopline.append(node('span', 'copilot-eyebrow', 'Mode'));
-  const autoNote = node('span', 'copilot-auto-note', 'Auto off · explicit approval required');
+  modesTopline.append(node('span', 'copilot-eyebrow', 'Local workspace'));
+  const autoNote = node('span', 'copilot-auto-note', 'Nothing runs automatically');
   autoNote.id = 'copilot-auto-help';
   modesTopline.append(autoNote);
   const modes = node('div', 'copilot-modes');
@@ -276,20 +307,25 @@ export function mount({ root, store, api }) {
   textarea.rows = 3;
   textarea.required = true;
   textarea.placeholder = 'Example: Rename the selected shot “Closing detail”';
+  const suggestionGroup = node('div', 'copilot-suggestion-group');
+  suggestionGroup.append(node('span', 'copilot-eyebrow', 'Try a local action'));
   const suggestions = node('div', 'copilot-suggestions');
   suggestions.setAttribute('aria-label', 'Suggested actions');
+  suggestionGroup.append(suggestions);
   const composerFooter = node('div', 'copilot-composer__footer');
   const formHelp = node('span', 'copilot-composer__help', 'Local only · no generation cost');
   const submit = node('button', 'copilot-button copilot-button--primary', 'Create review draft');
   submit.type = 'submit';
   composerFooter.append(formHelp, submit);
-  form.append(label, textarea, suggestions, composerFooter);
+  form.append(label, textarea, suggestionGroup, composerFooter);
 
   const feedback = node('div', 'copilot-feedback');
   feedback.setAttribute('role', 'status');
   feedback.setAttribute('aria-live', 'polite');
   const runsHeader = node('div', 'copilot-runs-header');
-  runsHeader.append(node('h3', 'copilot-runs-heading', 'Saved runs'), node('span', 'copilot-runs-count', '0'));
+  const runsHeading = node('div', 'copilot-runs-header__copy');
+  runsHeading.append(node('h3', 'copilot-runs-heading', 'Saved runs'), node('span', 'copilot-runs-subtitle', 'Stored with this project'));
+  runsHeader.append(runsHeading, node('span', 'copilot-runs-count', '0'));
   const runsRoot = node('div', 'copilot-runs');
   root.replaceChildren(scope, modesSection, form, feedback, runsHeader, runsRoot);
 

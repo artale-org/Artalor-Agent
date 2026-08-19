@@ -52,31 +52,31 @@ function operation(id, type, payload, summary, entities, warnings = []) {
 function suggestionsFor(context, mode) {
   if (mode === 'ask') {
     return [
-      { label: 'Summarize scope', prompt: 'Summarize the current selection and its relationships.' },
-      { label: 'What is selected?', prompt: 'What is currently selected?' },
+      { label: 'Summarize selected context', prompt: 'Summarize the current selection and its relationships.' },
+      { label: 'Explain what is selected', prompt: 'What is currently selected?' },
     ];
   }
   if (context.clip) {
     return [
-      { label: 'Move clip', prompt: 'Move the selected clip to 12 seconds' },
-      { label: 'Trim clip', prompt: 'Trim the selected clip to 5 seconds' },
+      { label: 'Move clip to 12s', prompt: 'Move the selected clip to 12 seconds' },
+      { label: 'Trim clip to 5s', prompt: 'Trim the selected clip to 5 seconds' },
     ];
   }
   if (context.take) {
     return [
-      { label: 'Use this take', prompt: `Select take “${ref('take', context.take).label}”` },
-      { label: 'Rename shot', prompt: 'Rename the selected shot “Closing detail”' },
+      { label: 'Use selected take', prompt: `Select take “${ref('take', context.take).label}”` },
+      { label: 'Rename selected shot', prompt: 'Rename the selected shot “Closing detail”' },
     ];
   }
   if (context.shot) {
     return [
-      { label: 'Rename shot', prompt: 'Rename the selected shot “Closing detail”' },
-      { label: 'Move card', prompt: 'Move the selected Canvas card right by 80' },
+      { label: 'Rename selected shot', prompt: 'Rename the selected shot “Closing detail”' },
+      { label: 'Move card right 80px', prompt: 'Move the selected Canvas card right by 80' },
     ];
   }
   return [
-    { label: 'Review selection', prompt: 'Review the current selection' },
-    { label: 'Summarize scope', prompt: 'Summarize the current project scope' },
+    { label: 'Review current selection', prompt: 'Review the current selection' },
+    { label: 'Summarize project scope', prompt: 'Summarize the current project scope' },
   ];
 }
 
@@ -126,11 +126,11 @@ function clipEdit(prompt, context) {
     const sourceIn = finite(context.clip.sourceIn ?? context.clip.source_in) ?? 0;
     const duration = Math.max(0.1, values[0] ?? finite(context.clip.duration) ?? 1);
     const sourceOut = sourceIn + duration;
-    return operation('op-1', 'clip.trim', { clipId, sourceIn, sourceOut, duration }, `Trim clip to ${duration}s`, [ref('clip', context.clip)], ['Review source boundaries before applying.']);
+    return operation('op-1', 'clip.trim', { clipId, sourceIn, sourceOut, duration }, `Trim “${ref('clip', context.clip).label}” to ${duration}s`, [ref('clip', context.clip)], ['Review source boundaries before applying.']);
   }
   const start = Math.max(0, values[0] ?? finite(context.clip.start) ?? 0);
   const trackId = parentId(context.clip, 'track');
-  return operation('op-1', 'clip.move', { clipId, ...(trackId ? { trackId: String(trackId) } : {}), start }, `Move clip to ${start}s`, [ref('clip', context.clip)]);
+  return operation('op-1', 'clip.move', { clipId, ...(trackId ? { trackId: String(trackId) } : {}), start }, `Move “${ref('clip', context.clip).label}” to ${start}s`, [ref('clip', context.clip)]);
 }
 
 /** Build a deterministic local draft. This function performs no I/O. */

@@ -3,7 +3,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    gap: var(--space-4);
+    gap: var(--space-3);
     padding: var(--space-3);
     overflow-x: hidden;
     overflow-y: auto;
@@ -33,7 +33,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2);
-    align-items: end;
+    align-items: center;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-md);
@@ -52,11 +52,13 @@
 }
 
 .copilot-scope__summary {
+    display: -webkit-box;
     overflow: hidden;
     color: var(--color-text-secondary);
-    font-size: var(--text-xs);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-size: max(var(--text-xs), 0.8125rem);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .copilot-scope__details {
@@ -67,9 +69,9 @@
 .copilot-scope__details > summary,
 .copilot-operation__details > summary,
 .copilot-plan-details > summary {
-    color: var(--color-text-tertiary);
+    color: var(--color-text-secondary);
     cursor: pointer;
-    font-size: var(--text-xs);
+    font-size: max(var(--text-xs), 0.8125rem);
     list-style: none;
 }
 
@@ -128,14 +130,13 @@
 .copilot-plan-card__time,
 .copilot-cost {
     color: var(--color-text-tertiary);
-    font-size: var(--text-xs);
+    font-size: max(var(--text-xs), 0.8125rem);
+    line-height: 1.45;
 }
 
 .copilot-auto-note {
-    overflow: hidden;
     text-align: right;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .copilot-modes {
@@ -149,7 +150,7 @@
 }
 
 .copilot-mode {
-    min-height: 2rem;
+    min-height: 2.25rem;
     padding: var(--space-1) var(--space-3);
     border: 0;
     border-radius: var(--radius-xs);
@@ -192,15 +193,16 @@
 .copilot-composer textarea {
     display: block;
     width: 100%;
-    min-height: 5.25rem;
+    min-height: 5.5rem;
     max-height: 12rem;
     resize: vertical;
     padding: var(--space-3);
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line-strong);
     border-radius: var(--radius-md);
     outline: none;
     color: var(--color-text-primary);
     background: var(--color-surface-1);
+    font-size: max(var(--text-sm), 0.875rem);
     line-height: 1.5;
     transition: border-color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
 }
@@ -233,6 +235,11 @@
     text-align: center;
 }
 
+.copilot-suggestion-group {
+    display: grid;
+    gap: var(--space-1);
+}
+
 .copilot-suggestions,
 .copilot-plan-card__entities,
 .copilot-operation__entities {
@@ -246,17 +253,17 @@
 .copilot-entity-ref,
 .copilot-operation__badge {
     max-width: 100%;
-    min-height: 1.625rem;
-    padding: 0.2rem var(--space-2);
-    overflow: hidden;
+    min-height: 2rem;
+    padding: 0.3rem var(--space-2);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-pill);
     color: var(--color-text-secondary);
     background: transparent;
-    font-size: var(--text-xs);
+    font-size: max(var(--text-xs), 0.8125rem);
     line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    text-align: left;
+    white-space: normal;
 }
 
 .copilot-suggestion,
@@ -272,15 +279,14 @@ button.copilot-entity-ref:hover {
 }
 
 .copilot-entity-ref--compact {
-    min-height: 1.375rem;
-    padding-block: 0.125rem;
+    min-height: 2rem;
 }
 
 .copilot-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 2.125rem;
+    min-height: 2.25rem;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--color-line);
     border-radius: var(--radius-sm);
@@ -361,10 +367,20 @@ button.copilot-entity-ref:hover {
     border-top: 1px solid var(--color-line-subtle);
 }
 
+.copilot-runs-header__copy {
+    display: grid;
+    gap: 0.125rem;
+}
+
 .copilot-runs-heading {
     margin: 0;
     font-size: var(--text-md);
     font-weight: var(--weight-semibold);
+}
+
+.copilot-runs-subtitle {
+    color: var(--color-text-tertiary);
+    font-size: max(var(--text-xs), 0.8125rem);
 }
 
 .copilot-runs-count {
@@ -455,7 +471,8 @@ button.copilot-entity-ref:hover {
     align-items: center;
     gap: var(--space-1);
     color: var(--color-text-secondary);
-    font-size: var(--text-xs);
+    font-size: max(var(--text-xs), 0.8125rem);
+    overflow-wrap: anywhere;
 }
 
 .copilot-status::before {
@@ -472,6 +489,32 @@ button.copilot-entity-ref:hover {
     background: var(--color-text-primary);
 }
 
+.copilot-plan-card[data-status="applied"] .copilot-status,
+.copilot-result[data-result="applied"] strong {
+    color: var(--color-success, var(--color-text-primary));
+}
+
+.copilot-plan-card[data-status="rejected"] .copilot-status,
+.copilot-result[data-result="rejected"] strong {
+    color: var(--color-text-tertiary);
+}
+
+.copilot-result {
+    display: grid;
+    gap: 0.125rem;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-2);
+}
+
+.copilot-result span {
+    color: var(--color-text-secondary);
+    font-size: max(var(--text-xs), 0.8125rem);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
 .copilot-request {
     display: grid;
     gap: var(--space-1);
@@ -484,6 +527,8 @@ button.copilot-entity-ref:hover {
 .copilot-inline-state span {
     margin: 0;
     color: var(--color-text-secondary);
+    font-size: max(var(--text-sm), 0.875rem);
+    line-height: 1.5;
     overflow-wrap: anywhere;
 }
 
@@ -584,10 +629,10 @@ button.copilot-entity-ref:hover {
 }
 
 .copilot-operation__badge {
-    min-height: auto;
-    color: var(--color-text-tertiary);
-    font-family: var(--font-mono);
-    font-size: var(--text-2xs);
+    min-height: 1.75rem;
+    color: var(--color-text-secondary);
+    font-family: inherit;
+    font-size: max(var(--text-xs), 0.8125rem);
 }
 
 .copilot-operation__details {
@@ -623,7 +668,8 @@ button.copilot-entity-ref:hover {
     border-radius: var(--radius-sm);
     color: var(--color-text-secondary);
     background: var(--color-surface-2);
-    font-size: var(--text-xs);
+    font-size: max(var(--text-xs), 0.8125rem);
+    line-height: 1.45;
 }
 
 .copilot-cost {
@@ -669,6 +715,20 @@ button.copilot-entity-ref:hover {
 
     .copilot-plan-card {
         gap: var(--space-2);
+    }
+
+    .copilot-plan-card__meta,
+    .copilot-operation__heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .copilot-operation__heading strong {
+        min-width: 0;
+    }
+
+    .copilot-composer__help {
+        display: none;
     }
 }
 
