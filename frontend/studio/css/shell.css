@@ -1414,6 +1414,7 @@ kbd {
 
     .breadcrumb-parent,
     .breadcrumb > svg,
+    .studio-project-separator,
     .save-state,
     .button-secondary {
         display: none;
@@ -1630,11 +1631,9 @@ kbd {
 }
 
 .project-picker-mount {
-    display: grid;
-    grid-template-columns: minmax(8rem, 11rem) minmax(10rem, 15rem);
-    align-items: center;
-    gap: var(--space-2);
-    width: fit-content;
+    display: block;
+    width: 100%;
+    min-width: 0;
     max-width: 100%;
 }
 
@@ -1895,12 +1894,13 @@ kbd {
 
 .mode-tab {
     display: flex;
-    min-width: 7.5rem;
+    width: 7.75rem;
+    min-width: 7.75rem;
     min-height: 2.5rem;
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
-    gap: 0.1rem;
+    gap: var(--space-0-5);
     padding: var(--space-1) var(--space-3);
     line-height: 1.1;
     text-align: start;
@@ -1931,12 +1931,65 @@ kbd {
     color: var(--color-text-secondary);
 }
 
+/* Keep project identity legible while retaining the picker as one calm target. */
+.project-picker {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: 0;
+}
+
+.project-avatar {
+    display: none;
+}
+
+.breadcrumb {
+    max-width: 100%;
+    gap: var(--space-2);
+}
+
+.breadcrumb-parent {
+    color: var(--color-text-tertiary);
+    font-size: var(--text-2xs);
+    font-weight: var(--weight-medium);
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
+}
+
+.studio-project-separator,
+.breadcrumb > svg {
+    flex: 0 0 auto;
+    color: var(--color-text-disabled);
+}
+
+.breadcrumb strong {
+    min-width: 0;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+.chevron {
+    flex: 0 0 auto;
+    margin-inline-start: var(--space-2);
+    color: var(--color-text-tertiary);
+}
+
+.context-actions .button-secondary {
+    color: var(--color-text-secondary);
+}
+
+.context-actions .button-primary {
+    min-width: 4.5rem;
+    font-weight: var(--weight-medium);
+}
+
 @media (max-width: 80rem) {
     .mode-tab {
-        min-width: 4.75rem;
+        width: 5.25rem;
+        min-width: 5.25rem;
         min-height: 2rem;
         align-items: center;
-        padding-inline: var(--space-3);
+        padding-inline: var(--space-2);
         text-align: center;
     }
 
