@@ -243,13 +243,40 @@
   gap: 6px;
   height: 26px;
   padding: 0 8px;
-  color: var(--compose-text-faint);
+  color: var(--compose-text);
   border: 1px solid var(--compose-border);
   border-radius: 6px;
+  background-color: var(--compose-panel-raised);
 }
 
-.compose__zoom-icon { font-size: 11px; }
-.compose__zoom input { width: 112px; accent-color: var(--compose-accent); cursor: ew-resize; }
+.compose__zoom:hover,
+.compose__zoom:focus-within {
+  color: var(--compose-accent);
+  border-color: var(--compose-text-sub);
+  background-color: var(--compose-panel-active);
+}
+
+.compose__zoom-icon { color: inherit; font-size: 11px; }
+.compose__zoom input {
+  width: 112px;
+  color: var(--compose-text);
+  accent-color: var(--compose-accent);
+  background-color: var(--compose-panel-raised);
+  cursor: ew-resize;
+}
+
+.compose__zoom input:hover,
+.compose__zoom input:focus-visible {
+  color: var(--compose-accent);
+  background-color: var(--compose-panel-active);
+}
+
+.compose__zoom input:disabled {
+  color: var(--compose-text-sub);
+  background-color: var(--compose-panel-raised);
+  cursor: not-allowed;
+  opacity: 1;
+}
 
 .compose__corner {
   z-index: 4;
