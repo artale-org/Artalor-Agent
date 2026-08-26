@@ -226,11 +226,7 @@ function renderFilmstrip(container, takes, activeId, onChoose) {
     const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? ordered.length - 1 :
       (index + (event.key === "ArrowRight" ? 1 : -1) + ordered.length) % ordered.length;
     const chosen = ordered[nextIndex];
-    onChoose(chosen);
-    requestAnimationFrame(() => {
-      const selectorId = globalThis.CSS?.escape ? CSS.escape(String(chosen.id)) : String(chosen.id).replaceAll('"', '\\"');
-      document.querySelector(`.stage-filmstrip__track [data-take-id="${selectorId}"]`)?.focus();
-    });
+    onChoose(chosen, { restoreFocus: true });
   });
 }
 
@@ -406,10 +402,16 @@ export function mount({ root, store, api }) {
   let operationMessage = "";
   let operationError = false;
   let drawerOpen = false;
+  let pendingFocusTakeId = null;
+  let selectionCommandPending = false;
   const shellInspector = document.getElementById("studio-inspector");
 
   const render = () => {
-    if (destroyed) return;
+    if (destroyed || selectionCommandPending) return;
+    const focusedTake = root.contains(document.activeElement)
+      ? document.activeElement.closest?.("[data-take-id]")
+      : null;
+    const focusTakeId = pendingFocusTakeId ?? focusedTake?.dataset.takeId ?? null;
     root.querySelectorAll(".stage-preview").forEach(releasePreview);
     const entities = selectedEntities(store, optimisticTakeId);
     const { state, snapshot, selection, shot, shotTakes, take } = entities;
@@ -421,13 +423,25 @@ export function mount({ root, store, api }) {
     }
     if (optimisticTakeId && sameId(selection.takeId, optimisticTakeId)) optimisticTakeId = null;
 
-    const choose = async (chosen) => {
-      if (!chosen || sameId(chosen.id, take?.id)) return;
+    const choose = async (chosen, { restoreFocus = false } = {}) => {
+      if (!chosen) return;
+      if (sameId(chosen.id, take?.id)) {
+        if (restoreFocus) {
+          [...root.querySelectorAll("[data-take-id]")]
+            .find((button) => sameId(button.dataset.takeId, chosen.id))?.focus();
+        }
+        return;
+      }
+      if (restoreFocus) pendingFocusTakeId = chosen.id;
       optimisticTakeId = chosen.id;
       operationMessage = "Saving take choice…";
       operationError = false;
+      selectionCommandPending = true;
       selectTakeLocally(store, shot.id, chosen.id);
+      selectionCommandPending = false;
       render();
+      if (sameId(pendingFocusTakeId, chosen.id)) pendingFocusTakeId = null;
+      selectionCommandPending = true;
       try {
         await sendCommand({ api, store, type: "take.select", payload: { shotId: shot.id, takeId: chosen.id } });
         operationMessage = "Take choice saved.";
@@ -435,8 +449,11 @@ export function mount({ root, store, api }) {
         optimisticTakeId = null;
         operationMessage = error?.message || "Could not save take choice.";
         operationError = true;
+        selectionCommandPending = false;
+        render();
+      } finally {
+        selectionCommandPending = false;
       }
-      render();
     };
 
     const copy = async (value, successMessage) => {
@@ -507,6 +524,11 @@ export function mount({ root, store, api }) {
       render();
     });
     root.replaceChildren(page);
+    if (focusTakeId !== null) {
+      const focusTarget = [...contact.querySelectorAll("[data-take-id]")]
+        .find((button) => sameId(button.dataset.takeId, focusTakeId));
+      focusTarget?.focus();
+    }
 
     if (activeWorkspace === "stage") {
       renderInspector(shellInspector, {
