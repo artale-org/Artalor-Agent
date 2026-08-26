@@ -33,6 +33,23 @@ def test_legacy_routes_remain_registered():
     assert "/api/studio/projects/<task_id>/commands" in rules
 
 
+def test_studio_code_assets_have_short_deploy_safe_cache():
+    import server
+
+    client = server.app.test_client()
+    script = client.get("/studio/app.js")
+    stylesheet = client.get("/studio/css/tokens.css")
+    shell = client.get("/studio.html")
+
+    for response in (script, stylesheet):
+        assert response.status_code == 200
+        assert response.cache_control.public is True
+        assert response.cache_control.max_age == server.STUDIO_ASSET_CACHE_SECONDS
+        assert response.cache_control.must_revalidate is True
+        assert response.cache_control.no_cache is None
+    assert shell.cache_control.no_cache is True
+
+
 def test_legacy_project_listing_status_results_and_media_read(legacy_client):
     client, task_id = legacy_client
 

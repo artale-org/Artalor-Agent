@@ -28,6 +28,23 @@ load_dotenv()
 
 app = Flask(__name__, static_folder='../frontend')
 
+# Studio's module graph is fetched on every navigation. Keep the HTML shell
+# revalidated, but let browsers reuse JS/CSS briefly; the short TTL bounds stale
+# assets during active deployments while eliminating repeat-workspace transfers.
+STUDIO_ASSET_CACHE_SECONDS = 60
+
+
+@app.after_request
+def cache_studio_assets(response):
+    path = request.path
+    if path.startswith('/studio/') and path.endswith(('.js', '.css')) and response.status_code == 200:
+        response.cache_control.public = True
+        response.cache_control.max_age = STUDIO_ASSET_CACHE_SECONDS
+        response.cache_control.no_cache = None
+        response.cache_control.must_revalidate = True
+    return response
+
+
 # Preserve dict insertion order in JSON responses. Flask's provider defaults to
 # sort_keys=True, which alphabetizes keys and would reorder /api/results
 # sub_video_<n> groups to 0,1,10,11,2,... overriding our numeric ordering.
