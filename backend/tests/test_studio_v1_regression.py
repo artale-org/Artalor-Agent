@@ -51,6 +51,30 @@ def test_studio_code_assets_have_short_deploy_safe_cache():
     assert shell.cache_control.no_cache is True
 
 
+def test_studio_shell_gzip_preserves_revalidation_etag_and_range_semantics():
+    import server
+
+    client = server.app.test_client()
+    plain = client.get("/studio.html")
+    compressed = client.get("/studio.html", headers={"Accept-Encoding": "gzip"})
+    partial = client.get(
+        "/studio.html",
+        headers={"Accept-Encoding": "gzip", "Range": "bytes=0-99"},
+    )
+    legacy_home = client.get("/", headers={"Accept-Encoding": "gzip"})
+
+    assert compressed.headers["Content-Encoding"] == "gzip"
+    assert gzip.decompress(compressed.data) == plain.data
+    assert len(compressed.data) < len(plain.data)
+    assert compressed.cache_control.no_cache is True
+    assert compressed.headers["Vary"] == "Accept-Encoding"
+    assert compressed.headers["ETag"] == plain.headers["ETag"]
+    assert partial.status_code == 206
+    assert partial.headers.get("Content-Encoding") is None
+    assert partial.headers["Content-Range"].startswith("bytes 0-99/")
+    assert legacy_home.headers.get("Content-Encoding") is None
+
+
 def test_studio_text_gzip_is_negotiated_and_scoped(legacy_client):
     import server
 

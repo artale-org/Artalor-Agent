@@ -38,9 +38,10 @@ STUDIO_GZIP_MIN_BYTES = 1024
 
 def _is_studio_text_response(response):
     path = request.path
+    is_shell = path == '/studio.html' and response.mimetype == 'text/html'
     is_code = path.startswith('/studio/') and path.endswith(('.js', '.css'))
     is_api_json = path.startswith('/api/studio/') and response.mimetype == 'application/json'
-    return is_code or is_api_json
+    return is_shell or is_code or is_api_json
 
 
 @app.after_request
@@ -496,9 +497,11 @@ def index():
 @app.route('/<path:path>')
 def serve_static(path):
     response = send_from_directory(app.static_folder, path)
-    # Studio code is small text that may be buffered for scoped gzip. Preserve
-    # streaming behavior for legacy assets and all media paths.
-    if path.startswith('studio/') and path.endswith(('.js', '.css')):
+    # Studio text is small enough to buffer for scoped gzip. Preserve streaming
+    # behavior for legacy pages, partial responses, and every media path.
+    is_studio_shell = path == 'studio.html'
+    is_studio_code = path.startswith('studio/') and path.endswith(('.js', '.css'))
+    if (is_studio_shell or is_studio_code) and not request.headers.get('Range'):
         response.direct_passthrough = False
     return response
 
