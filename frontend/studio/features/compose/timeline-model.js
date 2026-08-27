@@ -126,7 +126,9 @@ export function formatTime(time, precise = false) {
 /** SMPTE-style display timecode for editor transport and snap feedback. */
 export function formatTimecode(time, frameRate = 24) {
   const fps = Math.max(1, Math.round(number(frameRate, 24)));
-  const totalFrames = Math.max(0, Math.round(number(time) * fps));
+  // Timecode names the frame currently under the playhead. Rounding would
+  // display the next frame up to half a frame before its actual boundary.
+  const totalFrames = Math.max(0, Math.floor(number(time) * fps + Number.EPSILON));
   const frames = totalFrames % fps;
   const totalSeconds = Math.floor(totalFrames / fps);
   const seconds = totalSeconds % 60;

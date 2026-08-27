@@ -108,6 +108,39 @@ def _select_project(page, task_id):
     legacy.select_option(task_id)
 
 
+def test_compose_model_keeps_dense_timeline_and_timecode_frame_accurate(browser_server):
+    """A 44-clip sequence culls cleanly and never shows a future frame."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    base_url, _ = browser_server
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(f"{base_url}/studio.html?task_id=ad_complete", wait_until="networkidle")
+        audit = page.evaluate(
+            """async () => {
+              const model = await import('/studio/features/compose/timeline-model.js');
+              const clips = Array.from({length: 44}, (_, index) => ({
+                id: `clip-${index}`, start: index * 2, duration: 1.5, end: index * 2 + 1.5,
+              }));
+              return {
+                earlyIds: model.visibleClips(clips, 0, 12).map(clip => clip.id),
+                lateIds: model.visibleClips(clips, 60, 72).map(clip => clip.id),
+                lastFrame: model.formatTimecode(23 + 23 / 24),
+                beforeBoundary: model.formatTimecode(23.99),
+                atBoundary: model.formatTimecode(24),
+              };
+            }"""
+        )
+        assert audit == {
+            "earlyIds": [f"clip-{index}" for index in range(6)],
+            "lateIds": [f"clip-{index}" for index in range(30, 36)],
+            "lastFrame": "00:00:23:23",
+            "beforeBoundary": "00:00:23:23",
+            "atBoundary": "00:00:24:00",
+        }
+        browser.close()
+
+
 def test_full_studio_flow_persists_without_console_or_network_errors(browser_server):
     playwright = pytest.importorskip("playwright.sync_api")
     base_url, task_data = browser_server
