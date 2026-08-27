@@ -1,6 +1,7 @@
 """Smoke tests proving Studio v2 does not regress legacy read routes."""
 from __future__ import annotations
 
+import gzip
 import shutil
 import sys
 from pathlib import Path
@@ -48,6 +49,41 @@ def test_studio_code_assets_have_short_deploy_safe_cache():
         assert response.cache_control.must_revalidate is True
         assert response.cache_control.no_cache is None
     assert shell.cache_control.no_cache is True
+
+
+def test_studio_text_gzip_is_negotiated_and_scoped(legacy_client):
+    import server
+
+    client, task_id = legacy_client
+
+    plain_script = client.get("/studio/app.js")
+    gzip_script = client.get("/studio/app.js", headers={"Accept-Encoding": "gzip"})
+    with server.app.test_request_context(
+        f"/api/studio/projects/{task_id}/snapshot",
+        headers={"Accept-Encoding": "gzip"},
+    ):
+        snapshot_response = server.app.response_class(
+            b'{"shots":[' + (b'{"id":"shot"},' * 200) + b'{}]}',
+            mimetype="application/json",
+        )
+        gzip_snapshot = server.compress_studio_text(snapshot_response)
+    legacy_json = client.get("/api/projects", headers={"Accept-Encoding": "gzip"})
+    media = client.get(
+        f"/projects/{task_id}/sub_video_0/video_v1.mp4",
+        headers={"Accept-Encoding": "gzip"},
+    )
+
+    assert plain_script.headers.get("Content-Encoding") is None
+    assert plain_script.headers.get("Vary") == "Accept-Encoding"
+    assert gzip_script.headers["Content-Encoding"] == "gzip"
+    assert gzip.decompress(gzip_script.data) == plain_script.data
+    assert len(gzip_script.data) < len(plain_script.data)
+    assert gzip_snapshot.headers["Content-Encoding"] == "gzip"
+    assert gzip_snapshot.headers.get("Vary") == "Accept-Encoding"
+    assert gzip.decompress(gzip_snapshot.data).startswith(b"{")
+    assert legacy_json.headers.get("Content-Encoding") is None
+    assert media.headers.get("Content-Encoding") is None
+    assert media.data == b"synthetic-mp4-v1\n"
 
 
 def test_legacy_project_listing_status_results_and_media_read(legacy_client):

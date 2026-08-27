@@ -9,6 +9,7 @@
 import os
 import sys
 import subprocess
+import gzip
 import uuid
 import json
 import re
@@ -32,6 +33,40 @@ app = Flask(__name__, static_folder='../frontend')
 # revalidated, but let browsers reuse JS/CSS briefly; the short TTL bounds stale
 # assets during active deployments while eliminating repeat-workspace transfers.
 STUDIO_ASSET_CACHE_SECONDS = 60
+STUDIO_GZIP_MIN_BYTES = 1024
+
+
+def _is_studio_text_response(response):
+    path = request.path
+    is_code = path.startswith('/studio/') and path.endswith(('.js', '.css'))
+    is_api_json = path.startswith('/api/studio/') and response.mimetype == 'application/json'
+    return is_code or is_api_json
+
+
+@app.after_request
+def compress_studio_text(response):
+    if not 200 <= response.status_code < 300 or not _is_studio_text_response(response):
+        return response
+
+    response.vary.add('Accept-Encoding')
+    if (
+        request.accept_encodings['gzip'] <= 0
+        or response.direct_passthrough
+        or response.headers.get('Content-Encoding')
+        or response.headers.get('Content-Range')
+    ):
+        return response
+
+    payload = response.get_data()
+    if len(payload) < STUDIO_GZIP_MIN_BYTES:
+        return response
+    compressed = gzip.compress(payload, compresslevel=6, mtime=0)
+    if len(compressed) >= len(payload):
+        return response
+    response.set_data(compressed)
+    response.headers['Content-Encoding'] = 'gzip'
+    response.headers['Content-Length'] = len(compressed)
+    return response
 
 
 @app.after_request
@@ -460,7 +495,12 @@ def index():
 
 @app.route('/<path:path>')
 def serve_static(path):
-    return send_from_directory(app.static_folder, path)
+    response = send_from_directory(app.static_folder, path)
+    # Studio code is small text that may be buffered for scoped gzip. Preserve
+    # streaming behavior for legacy assets and all media paths.
+    if path.startswith('studio/') and path.endswith(('.js', '.css')):
+        response.direct_passthrough = False
+    return response
 
 @app.route('/projects/<path:path>')
 def serve_project_files(path):
