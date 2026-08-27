@@ -1308,6 +1308,146 @@ kbd {
     color: var(--color-text-secondary);
 }
 
+/* The production picker is a dense navigation surface, not a browser-default form. */
+.studio-project-menu {
+    display: none;
+    max-height: min(44rem, calc(100dvh - var(--space-8)));
+    overflow: hidden;
+}
+
+.studio-project-menu[open] {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.studio-project-menu-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+.studio-project-menu-title {
+    display: grid;
+    gap: var(--space-1);
+}
+
+.studio-project-count {
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xs);
+}
+
+.studio-project-search-wrap {
+    display: block;
+    padding: var(--space-2) var(--space-4) var(--space-3);
+}
+
+.studio-project-dialog-search {
+    height: 2.5rem;
+}
+
+.studio-project-results {
+    min-height: 0;
+    padding: 0 var(--space-2) var(--space-3);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+
+.studio-project-group-title {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    margin: 0;
+    padding: var(--space-3) var(--space-2) var(--space-2);
+    background: var(--color-surface-2);
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xs);
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
+}
+
+.studio-project-list {
+    display: grid;
+    gap: var(--space-1);
+}
+
+.studio-project-option {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr) auto;
+    align-items: center;
+    width: 100%;
+    min-height: 3.5rem;
+    gap: var(--space-3);
+    padding: var(--space-2);
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text-secondary);
+    text-align: start;
+}
+
+.studio-project-option:hover {
+    border-color: var(--color-line-subtle);
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
+}
+
+.studio-project-option[aria-current="true"] {
+    border-color: var(--color-line);
+    background: var(--color-surface-3);
+    color: var(--color-text-primary);
+}
+
+.studio-project-option-media,
+.studio-project-option-fallback {
+    display: grid;
+    place-items: center;
+}
+
+.studio-project-option-fallback {
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-1);
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+}
+
+.studio-project-option-copy {
+    display: grid;
+    min-width: 0;
+    gap: var(--space-1);
+}
+
+.studio-project-option-copy strong,
+.studio-project-option-copy small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.studio-project-option-copy small,
+.studio-project-option-state {
+    color: var(--color-text-tertiary);
+    font-size: var(--text-xs);
+}
+
+.studio-project-option-state {
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-pill);
+    background: var(--color-surface-1);
+    white-space: nowrap;
+}
+
+.studio-project-empty {
+    min-height: 12rem;
+}
+
 .modal-actions {
     display: flex;
     justify-content: flex-end;
