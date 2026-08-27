@@ -1,9 +1,8 @@
 """WCAG-oriented keyboard and responsive accessibility audit for Studio v2.
 
-The passing tests are regression gates for behavior that can be guaranteed by the
-current semantic markup and the final CSS safety layer.  The explicit xfails are
-owner contracts for behavior that requires JavaScript changes; they keep those
-findings executable without silently weakening the production gate.
+These tests are regression gates for the semantic markup, keyboard contracts,
+and final CSS safety layer. Previously tracked owner contracts are now required
+to pass so regressions cannot be hidden behind expected failures.
 """
 from __future__ import annotations
 
@@ -20,11 +19,7 @@ if str(TEST_DIR) not in sys.path:
 
 from test_studio_browser import browser_server  # noqa: E402,F401
 
-VIEWPORTS = ((1440, 900), (1024, 768))
-OWNER_PATCH = pytest.mark.xfail(
-    strict=False,
-    reason="Requires an owner-approved JavaScript keyboard/focus patch; see test contract.",
-)
+VIEWPORTS = ((1920, 1080), (1440, 900), (1280, 800), (1024, 768), (768, 1024))
 
 
 def _artifact_dir(tmp_path: Path) -> Path:
@@ -105,14 +100,15 @@ def test_landmarks_labels_live_regions_and_visual_artifact(browser_server, tmp_p
         browser.close()
 
 
-def test_keyboard_board_stage_compose_copilot_and_activity(browser_server):
+@pytest.mark.parametrize(("width", "height"), ((1440, 900), (1024, 768)))
+def test_keyboard_board_stage_compose_copilot_and_activity(browser_server, width, height):
     """Exercise the real keyboard paths across all four Studio work areas."""
     playwright = pytest.importorskip("playwright.sync_api")
     base_url, _ = browser_server
 
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        context = browser.new_context(viewport={"width": width, "height": height})
         page = context.new_page()
         _open(page, base_url)
 
@@ -236,7 +232,84 @@ def test_project_dialog_escape_and_compact_targets_and_motion(browser_server):
         browser.close()
 
 
-@OWNER_PATCH
+def test_mobile_copilot_trigger_traps_and_restores_keyboard_focus(browser_server):
+    """The narrow layout must keep Copilot reachable without a pointing device."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    base_url, _ = browser_server
+
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 768, "height": 1024})
+        _open(page, base_url)
+
+        trigger = page.locator("#mobile-copilot-trigger")
+        trigger.focus()
+        page.keyboard.press("Enter")
+        context = page.locator("#right-context")
+        context.wait_for(state="visible")
+        assert trigger.get_attribute("aria-expanded") == "true"
+        assert context.get_attribute("role") == "dialog"
+        assert context.get_attribute("aria-modal") == "true"
+        assert context.is_visible()
+        page.wait_for_function(
+            "element => element.contains(document.activeElement)",
+            arg=context.element_handle(),
+            timeout=2_000,
+        )
+
+        for _ in range(context.locator("button, input, textarea, select, [href]").count() + 2):
+            page.keyboard.press("Tab")
+        assert context.evaluate("element => element.contains(document.activeElement)")
+
+        page.keyboard.press("Escape")
+        assert trigger.get_attribute("aria-expanded") == "false"
+        assert context.get_attribute("aria-hidden") == "true"
+        assert trigger.evaluate("element => element === document.activeElement")
+        browser.close()
+
+
+def test_forced_colors_preserves_focus_and_selection_cues(browser_server):
+    """High Contrast Mode must retain visible focus and non-colour selection cues."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    base_url, _ = browser_server
+
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True)
+        context = browser.new_context(
+            viewport={"width": 1024, "height": 768}, forced_colors="active"
+        )
+        page = context.new_page()
+        _open(page, base_url)
+
+        card = page.locator("#workspace-board [data-node-id]").first
+        card.focus()
+        page.keyboard.press("Enter")
+        cues = card.evaluate(
+            """element => {
+              const style = getComputedStyle(element);
+              const marker = getComputedStyle(element, '::after');
+              return {
+                selected: element.getAttribute('aria-selected'),
+                outlineStyle: style.outlineStyle,
+                outlineWidth: parseFloat(style.outlineWidth),
+                markerContent: marker.content,
+                markerBorderStyle: marker.borderStyle,
+                markerBorderWidth: parseFloat(marker.borderWidth),
+              };
+            }"""
+        )
+        assert cues["selected"] == "true"
+        assert cues["outlineStyle"] != "none" and cues["outlineWidth"] >= 2
+        assert cues["markerContent"] not in ("none", "normal")
+        assert cues["markerBorderStyle"] != "none" and cues["markerBorderWidth"] >= 1
+        assert page.evaluate(
+            "matchMedia('(forced-colors: active)').matches"
+        ), "forced-colors emulation must be active for this contract"
+
+        context.close()
+        browser.close()
+
+
 def test_owner_contract_activity_escape_restores_toggle_focus(browser_server):
     """Activity rerender must retain focus so Escape can close and restore the toggle."""
     playwright = pytest.importorskip("playwright.sync_api")
@@ -255,7 +328,6 @@ def test_owner_contract_activity_escape_restores_toggle_focus(browser_server):
         browser.close()
 
 
-@OWNER_PATCH
 def test_owner_contract_workspace_tabs_use_roving_focus_and_arrow_keys(browser_server):
     """ARIA tabs require one tab stop plus Left/Right/Home/End keyboard movement."""
     playwright = pytest.importorskip("playwright.sync_api")
@@ -272,7 +344,6 @@ def test_owner_contract_workspace_tabs_use_roving_focus_and_arrow_keys(browser_s
         browser.close()
 
 
-@OWNER_PATCH
 def test_owner_contract_project_dialog_traps_tab_focus(browser_server):
     """The chooser must focus search, then cycle Tab until Escape closes it."""
     playwright = pytest.importorskip("playwright.sync_api")
@@ -292,7 +363,6 @@ def test_owner_contract_project_dialog_traps_tab_focus(browser_server):
         browser.close()
 
 
-@OWNER_PATCH
 def test_owner_contract_stage_takes_support_arrow_selection(browser_server):
     """The take selector needs radio/listbox semantics and roving arrow navigation."""
     playwright = pytest.importorskip("playwright.sync_api")
@@ -311,7 +381,6 @@ def test_owner_contract_stage_takes_support_arrow_selection(browser_server):
         browser.close()
 
 
-@OWNER_PATCH
 def test_owner_contract_timeline_clips_can_move_and_trim_from_keyboard(browser_server):
     """Selected clips need documented move and edge-trim keyboard commands."""
     playwright = pytest.importorskip("playwright.sync_api")
