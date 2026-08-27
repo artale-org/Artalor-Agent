@@ -35,3 +35,6 @@ Thumbs.db
 
 .test_server_port
 .test_server.pid
+
+# Visual QA / Playwright artifacts (must not be committed)
+test-results/
