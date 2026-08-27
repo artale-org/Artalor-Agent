@@ -359,8 +359,10 @@ export function mount({ root, store, api }) {
     render();
     try {
       await sendCommand(api, store, type, payload);
+      return true;
     } catch (error) {
       errorMessage = error?.message || 'Copilot command failed.';
+      return false;
     } finally {
       pending = false;
       render();
@@ -386,8 +388,15 @@ export function mount({ root, store, api }) {
       },
     };
     selections.set(run.id, new Set(run.proposedOperations.map(operation => operation.id)));
-    await act('agent_run.create', { run });
-    if (!errorMessage) textarea.value = '';
+    const saved = await act('agent_run.create', { run });
+    if (saved) {
+      textarea.value = '';
+      requestAnimationFrame(() => {
+        const savedCard = [...runsRoot.querySelectorAll('.copilot-plan-card')]
+          .find(card => card.dataset.runId === String(run.id));
+        savedCard?.scrollIntoView({ block: 'start' });
+      });
+    }
   }
 
   function render() {
