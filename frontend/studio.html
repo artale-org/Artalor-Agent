@@ -63,6 +63,10 @@
                 <button class="mode-tab" id="compose-tab" type="button" role="tab" aria-label="Compose: Finish the edit" aria-selected="false" aria-controls="workspace-compose" data-workspace="compose" aria-pressed="false"><span class="mode-tab-title">Compose</span><small class="mode-tab-subtitle">Finish the edit</small></button>
             </nav>
 
+            <button class="icon-button mobile-copilot-trigger" id="mobile-copilot-trigger" type="button" aria-label="Open selection and Copilot" aria-controls="right-context" aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 14 9l6 2-6 2-2 6-2-6-6-2 6-2 2-6Z"/></svg>
+            </button>
+
             <div class="context-actions" aria-label="Project actions">
                 <span class="save-state" role="status"><span aria-hidden="true"></span>Saved</span>
                 <button class="icon-button mobile-panel-trigger" type="button" aria-label="Open production navigator" aria-controls="production-navigator" aria-expanded="false">
@@ -156,7 +160,7 @@
             </section>
         </main>
 
-        <section class="right-context" aria-label="Selection and Copilot">
+        <section id="right-context" class="right-context" aria-label="Selection and Copilot" tabindex="-1">
             <aside class="inspector" aria-label="Inspector" data-panel-state="open">
                 <div class="panel-heading compact">
                     <div><span class="eyebrow">Selected</span><h2>Shot 01A</h2></div>
@@ -195,6 +199,7 @@
                 </div>
             </aside>
         </section>
+        <div class="mobile-context-backdrop" id="mobile-context-backdrop" aria-hidden="true"></div>
 
         <footer class="production-dock" aria-label="Production controls">
             <section class="job-shelf" aria-label="Jobs and activity">

@@ -353,7 +353,9 @@
     color: var(--color-text-primary);
 }
 
-.mobile-panel-trigger {
+.mobile-panel-trigger,
+.mobile-copilot-trigger,
+.mobile-context-backdrop {
     display: none;
 }
 
@@ -2217,11 +2219,40 @@ kbd {
     }
 
     .right-context {
-        display: none;
+        position: fixed;
+        inset-block: var(--topbar-height) 0;
+        inset-inline-end: 0;
+        z-index: calc(var(--z-sheet) + 1);
+        display: grid;
+        width: min(var(--studio-context-width), calc(100vw - var(--space-4)));
+        max-height: calc(100dvh - var(--topbar-height));
+        transform: translateX(105%);
+        visibility: hidden;
+        pointer-events: none;
+        box-shadow: calc(-1 * var(--space-4)) 0 var(--space-8) var(--color-shadow);
+        transition: transform var(--duration-base) var(--ease-standard), visibility var(--duration-base) var(--ease-standard);
+    }
+
+    .right-context[data-mobile-open="true"] {
+        transform: translateX(0);
+        visibility: visible;
+        pointer-events: auto;
+    }
+
+    .mobile-context-backdrop[data-open="true"] {
+        position: fixed;
+        inset: var(--topbar-height) 0 0;
+        z-index: var(--z-sheet);
+        display: block;
+        background: var(--color-scrim);
     }
 
     .context-bar {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+
+    .mobile-copilot-trigger {
+        display: inline-flex;
     }
 
     .mode-switcher {
@@ -2261,7 +2292,7 @@ kbd {
     }
 
     .context-bar {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto auto;
     }
 
     .project-picker-mount {

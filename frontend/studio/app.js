@@ -1166,6 +1166,108 @@ async function startStudio() {
   document.addEventListener('click', handleWorkspace);
   document.addEventListener('keydown', handleWorkspaceKeydown);
 
+  const mobileContextQuery = window.matchMedia('(max-width: 55.9375rem)');
+  const mobileContextTrigger = byId('mobile-copilot-trigger');
+  const mobileContext = byId('right-context');
+  const mobileContextBackdrop = byId('mobile-context-backdrop');
+  const mobileContextClose = byId('copilot-toggle');
+  let mobileContextOpen = false;
+  let mobileContextFocusTimer = null;
+
+  const syncMobileContext = () => {
+    const narrow = mobileContextQuery.matches;
+    if (!narrow) mobileContextOpen = false;
+    mobileContext?.toggleAttribute('inert', narrow && !mobileContextOpen);
+    mobileContext?.setAttribute('aria-hidden', String(narrow && !mobileContextOpen));
+    if (narrow && mobileContextOpen) {
+      mobileContext?.setAttribute('role', 'dialog');
+      mobileContext?.setAttribute('aria-modal', 'true');
+    } else {
+      mobileContext?.removeAttribute('role');
+      mobileContext?.removeAttribute('aria-modal');
+    }
+    if (mobileContext) mobileContext.dataset.mobileOpen = String(narrow && mobileContextOpen);
+    if (mobileContextBackdrop) mobileContextBackdrop.dataset.open = String(narrow && mobileContextOpen);
+    mobileContextTrigger?.setAttribute('aria-expanded', String(narrow && mobileContextOpen));
+    if (mobileContextClose) mobileContextClose.setAttribute('aria-label', narrow ? 'Close selection and Copilot' : 'Toggle Copilot');
+  };
+
+  const mobileContextFocusable = () => mobileContext ? [...mobileContext.querySelectorAll('textarea, input, button:not(:disabled), select, [href], [tabindex]:not([tabindex="-1"])')]
+    .filter(element => {
+      const style = getComputedStyle(element);
+      return element.getClientRects().length && style.display !== 'none' && style.visibility !== 'hidden' && !element.closest('[hidden], [inert]');
+    }) : [];
+
+  const focusMobileContext = () => {
+    if (!mobileContextOpen || !mobileContextQuery.matches) return;
+    const focusable = mobileContextFocusable();
+    const prompt = focusable.find(element => element.id === 'copilot-prompt');
+    (prompt ?? focusable[0] ?? mobileContext)?.focus();
+  };
+
+  const closeMobileContext = ({ restoreFocus = true } = {}) => {
+    if (!mobileContextOpen) return;
+    mobileContextOpen = false;
+    clearTimeout(mobileContextFocusTimer);
+    syncMobileContext();
+    if (restoreFocus) mobileContextTrigger?.focus();
+  };
+
+  const openMobileContext = () => {
+    if (!mobileContextQuery.matches || mobileContextOpen) return;
+    mobileContextOpen = true;
+    syncMobileContext();
+    const focusAfterReveal = event => {
+      if (event.target !== mobileContext || event.propertyName !== 'transform') return;
+      mobileContext?.removeEventListener('transitionend', focusAfterReveal);
+      clearTimeout(mobileContextFocusTimer);
+      focusMobileContext();
+    };
+    mobileContext?.addEventListener('transitionend', focusAfterReveal);
+    mobileContextFocusTimer = setTimeout(() => {
+      mobileContext?.removeEventListener('transitionend', focusAfterReveal);
+      focusMobileContext();
+    }, 300);
+  };
+
+  const handleMobileContextKeydown = event => {
+    if (!mobileContextOpen) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeMobileContext();
+      return;
+    }
+    if (event.key !== 'Tab' || !mobileContext) return;
+    const focusable = mobileContextFocusable();
+    if (!focusable.length) {
+      event.preventDefault();
+      mobileContext.focus();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && (document.activeElement === first || !mobileContext.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  const handleMobileContextResize = () => syncMobileContext();
+  const handleMobileContextBackdrop = () => closeMobileContext();
+  const handleMobileContextClose = () => {
+    if (mobileContextQuery.matches) closeMobileContext();
+  };
+
+  mobileContextTrigger?.addEventListener('click', openMobileContext);
+  mobileContextBackdrop?.addEventListener('click', handleMobileContextBackdrop);
+  mobileContextClose?.addEventListener('click', handleMobileContextClose);
+  document.addEventListener('keydown', handleMobileContextKeydown);
+  mobileContextQuery.addEventListener?.('change', handleMobileContextResize);
+  syncMobileContext();
+
   const loadProjects = async () => {
     renderLoading('Finding productions', 'Checking recent ads, stories, and narratives…');
     clearError();
@@ -1198,6 +1300,11 @@ async function startStudio() {
     picker.destroy();
     document.removeEventListener('click', handleWorkspace);
     document.removeEventListener('keydown', handleWorkspaceKeydown);
+    document.removeEventListener('keydown', handleMobileContextKeydown);
+    mobileContextTrigger?.removeEventListener('click', openMobileContext);
+    mobileContextBackdrop?.removeEventListener('click', handleMobileContextBackdrop);
+    mobileContextClose?.removeEventListener('click', handleMobileContextClose);
+    mobileContextQuery.removeEventListener?.('change', handleMobileContextResize);
   }, { once: true });
 }
 
