@@ -528,6 +528,7 @@ export function mount({ root, store, api }) {
       const focusTarget = [...contact.querySelectorAll("[data-take-id]")]
         .find((button) => sameId(button.dataset.takeId, focusTakeId));
       focusTarget?.focus();
+      focusTarget?.scrollIntoView({ block: "nearest", inline: "center" });
     }
 
     if (activeWorkspace === "stage") {
