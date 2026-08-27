@@ -2,9 +2,10 @@ const asList = value => Array.isArray(value) ? [...value] : value && typeof valu
 const valueId = value => value?.id ?? value?.activityId ?? value?.operationId ?? value?.runId ?? value?.jobId ?? value?.task_id ?? value?.taskId ?? null;
 const timestampOf = value => value?.timestamp ?? value?.createdAt ?? value?.created_at ?? value?.updatedAt ?? value?.updated_at ?? value?.startedAt ?? value?.started_at ?? null;
 const statusOf = value => String(value?.status ?? value?.state ?? value?.result ?? 'unknown').toLowerCase();
-const ACTIVE_STATUSES = new Set(['active', 'creating', 'generating', 'pending', 'processing', 'queued', 'rendering', 'running', 'started', 'working']);
+const ACTIVE_STATUSES = new Set(['active', 'creating', 'generating', 'in_progress', 'pending', 'processing', 'queued', 'rendering', 'running', 'started', 'working']);
 const COMPLETE_STATUSES = new Set(['complete', 'completed', 'success', 'succeeded', 'applied', 'done']);
 const ERROR_STATUSES = new Set(['error', 'failed', 'cancelled', 'canceled', 'stopped']);
+const IDLE_STATUSES = new Set(['idle']);
 
 function snapshotFrom(store) {
   const state = typeof store?.getState === 'function' ? store.getState() : store?.state ?? store ?? {};
@@ -110,19 +111,29 @@ function percentOf(progress, jobs) {
 function productionSummary(snapshot, progress, jobs) {
   const candidates = [progress, ...jobs].filter(Boolean);
   const statuses = candidates.map(statusOf);
-  const failed = statuses.some(status => ERROR_STATUSES.has(status));
-  const running = !failed && (statuses.some(status => ACTIVE_STATUSES.has(status)) || Boolean(progress && !COMPLETE_STATUSES.has(statusOf(progress))));
+  const progressStatus = progress ? statusOf(progress) : null;
+  const failed = progressStatus
+    ? ERROR_STATUSES.has(progressStatus)
+    : statuses.some(status => ERROR_STATUSES.has(status));
+  const running = progressStatus
+    ? ACTIVE_STATUSES.has(progressStatus)
+    : statuses.some(status => ACTIVE_STATUSES.has(status));
+  const idle = progressStatus
+    ? IDLE_STATUSES.has(progressStatus)
+    : Boolean(candidates.length) && statuses.every(status => IDLE_STATUSES.has(status) || status === 'unknown');
   const percent = percentOf(progress, jobs);
   const current = candidates.find(item => ACTIVE_STATUSES.has(statusOf(item))) ?? progress ?? jobs[0];
-  const state = failed ? 'error' : running ? 'running' : 'complete';
+  const state = failed ? 'error' : running ? 'running' : idle ? 'idle' : 'complete';
   const stage = state === 'complete'
     ? (jobs.length ? 'All jobs finished' : 'Up to date')
     : state === 'error'
       ? 'Job needs attention'
-      : current?.stage_label ?? current?.current_node ?? current?.title ?? current?.name ?? 'Working on production';
+      : state === 'idle'
+        ? current?.stage_label ?? current?.current_node ?? 'Ready to continue'
+        : current?.stage_label ?? current?.current_node ?? current?.title ?? current?.name ?? 'Working on production';
   return {
     state,
-    label: state === 'error' ? 'Attention' : state === 'running' ? 'Running' : 'Complete',
+    label: state === 'error' ? 'Attention' : state === 'running' ? 'Running' : state === 'idle' ? 'Idle' : 'Complete',
     percent,
     stage,
   };
