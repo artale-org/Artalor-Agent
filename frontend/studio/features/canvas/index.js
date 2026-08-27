@@ -3,6 +3,7 @@ import {
   clampZoom,
   defaultNodes,
   fitTransform,
+  readableFitTransform,
   resolveNodes,
 } from "./layout.js";
 
@@ -197,7 +198,7 @@ export function mount({ root, store, api }) {
   let pinch = null;
   let lastSelectedId = null;
   let zoomFeedbackTimer = 0;
-  let isFitView = true;
+  let fitMode = "readable";
   const optimisticPositions = new Map();
 
   function applyTransform(showFeedback = false) {
@@ -212,10 +213,11 @@ export function mount({ root, store, api }) {
     }
   }
 
-  function fit() {
+  function fit({ readable = false } = {}) {
     if (!nodes.length) return;
-    transform = fitTransform(nodes, viewport.clientWidth, viewport.clientHeight);
-    isFitView = true;
+    const transformForView = readable ? readableFitTransform : fitTransform;
+    transform = transformForView(nodes, viewport.clientWidth, viewport.clientHeight);
+    fitMode = readable ? "readable" : "overview";
     applyTransform(true);
   }
 
@@ -238,7 +240,7 @@ export function mount({ root, store, api }) {
     if (!dx && !dy) return;
     transform.x += dx;
     transform.y += dy;
-    isFitView = false;
+    fitMode = null;
     viewport.classList.add("is-navigating");
     applyTransform();
     setTimeout(() => viewport.classList.remove("is-navigating"), 260);
@@ -397,7 +399,7 @@ export function mount({ root, store, api }) {
     updateSelection();
     if (!initialized && shots.length) {
       initialized = true;
-      requestAnimationFrame(fit);
+      requestAnimationFrame(() => fit({ readable: true }));
     } else {
       applyTransform();
     }
@@ -492,7 +494,7 @@ export function mount({ root, store, api }) {
       x: px - worldX * scale,
       y: py - worldY * scale,
     };
-    isFitView = false;
+    fitMode = null;
     applyTransform(true);
   }
 
@@ -508,7 +510,7 @@ export function mount({ root, store, api }) {
     if (interaction.type === "pan") {
       transform.x = interaction.origin.x + event.clientX - interaction.x;
       transform.y = interaction.origin.y + event.clientY - interaction.y;
-      isFitView = false;
+      fitMode = null;
       applyTransform();
       return;
     }
@@ -575,12 +577,16 @@ export function mount({ root, store, api }) {
   viewport.addEventListener("pointercancel", onPointerEnd);
   viewport.addEventListener("wheel", onWheel, { passive: false });
   viewport.addEventListener("keydown", onViewportKeyDown);
-  fitButton.addEventListener("click", fit);
+  const fitOverview = () => fit();
+  fitButton.addEventListener("click", fitOverview);
   resetButton.addEventListener("click", resetLayout);
   zoomOutButton.addEventListener("click", zoomOut);
   zoomInButton.addEventListener("click", zoomIn);
   const resizeObserver = new ResizeObserver(() => {
-    if (initialized && isFitView) requestAnimationFrame(fit);
+    if (initialized && fitMode) {
+      const readable = fitMode === "readable";
+      requestAnimationFrame(() => fit({ readable }));
+    }
   });
   resizeObserver.observe(viewport);
   const unsubscribeSnapshot = subscribeSlice(store, state => state.snapshot ?? state, render);
@@ -600,7 +606,7 @@ export function mount({ root, store, api }) {
       viewport.removeEventListener("pointercancel", onPointerEnd);
       viewport.removeEventListener("wheel", onWheel);
       viewport.removeEventListener("keydown", onViewportKeyDown);
-      fitButton.removeEventListener("click", fit);
+      fitButton.removeEventListener("click", fitOverview);
       resetButton.removeEventListener("click", resetLayout);
       zoomOutButton.removeEventListener("click", zoomOut);
       zoomInButton.removeEventListener("click", zoomIn);

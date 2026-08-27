@@ -76,16 +76,12 @@ export function contentBounds(nodes) {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-export function fitTransform(nodes, viewportWidth, viewportHeight, padding = 24) {
+function fitWithFloor(nodes, viewportWidth, viewportHeight, padding, scaleFloor) {
   const bounds = contentBounds(nodes);
   const availableWidth = Math.max(1, viewportWidth - padding * 2);
   const availableHeight = Math.max(1, viewportHeight - padding * 2);
   const exactFit = Math.min(availableWidth / bounds.width, availableHeight / bounds.height);
-  // A full 40-shot fit can become a wall of illegible postage stamps in the
-  // compact workspace. Keep an overview scale that still exposes card titles;
-  // the remaining sheet is reached by pan or selection-driven navigation.
-  const readableFloor = nodes.length >= 24 ? 0.44 : MIN_ZOOM;
-  const scale = Math.min(1.12, MAX_ZOOM, Math.max(readableFloor, exactFit));
+  const scale = Math.min(1.12, MAX_ZOOM, Math.max(scaleFloor, exactFit));
   const scaledWidth = bounds.width * scale;
   const scaledHeight = bounds.height * scale;
   return {
@@ -93,6 +89,19 @@ export function fitTransform(nodes, viewportWidth, viewportHeight, padding = 24)
     y: (scaledHeight <= availableHeight ? (viewportHeight - scaledHeight) / 2 : padding) - bounds.y * scale,
     scale,
   };
+}
+
+export function fitTransform(nodes, viewportWidth, viewportHeight, padding = 24) {
+  // Explicit Fit is an overview contract: every card must be inside the viewport,
+  // even when a compact workspace requires thumbnails below the readable floor.
+  return fitWithFloor(nodes, viewportWidth, viewportHeight, padding, MIN_ZOOM);
+}
+
+export function readableFitTransform(nodes, viewportWidth, viewportHeight, padding = 24) {
+  // Initial dense boards favour legibility and leave the rest reachable by pan or
+  // selection-driven navigation. The Fit control can always request a true overview.
+  const readableFloor = nodes.length >= 24 ? 0.44 : MIN_ZOOM;
+  return fitWithFloor(nodes, viewportWidth, viewportHeight, padding, readableFloor);
 }
 
 export function clampZoom(value) {
