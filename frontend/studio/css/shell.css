@@ -2224,7 +2224,9 @@ kbd {
         inset-inline-end: 0;
         z-index: calc(var(--z-sheet) + 1);
         display: grid;
-        width: min(var(--studio-context-width), calc(100vw - var(--space-4)));
+        width: clamp(20rem, 88vw, 26.25rem);
+        max-width: calc(100vw - var(--space-2));
+        height: calc(100dvh - var(--topbar-height));
         max-height: calc(100dvh - var(--topbar-height));
         transform: translateX(105%);
         visibility: hidden;
@@ -2237,6 +2239,22 @@ kbd {
         transform: translateX(0);
         visibility: visible;
         pointer-events: auto;
+    }
+
+    .right-context > .inspector,
+    .right-context > .copilot-rail,
+    .right-context .inspector-mount,
+    .right-context .copilot-mount,
+    .right-context .copilot {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+    }
+
+    .right-context .copilot-suggestions,
+    .right-context .copilot-plan-card__actions,
+    .right-context .copilot-composer__footer {
+        flex-wrap: wrap;
     }
 
     .mobile-context-backdrop[data-open="true"] {
